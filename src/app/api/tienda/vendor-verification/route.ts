@@ -17,12 +17,12 @@ async function getBulkVerification(vendorIds: string[]) {
   const db = sbAdmin();
   const { data: vendors, error: vendorError } = await db
     .from('users')
-    .select('id, email, verification_status, is_active')
+    .select('id, email, verification_status')
     .in('id', ids);
 
   if (vendorError) return NextResponse.json({ error: 'verification_lookup_failed' }, { status: 500 });
 
-  type VendorRow = { id: string; email: string | null; verification_status: string | null; is_active: boolean | null };
+  type VendorRow = { id: string; email: string | null; verification_status: string | null };
   type VendorDocRow = { driver_email: string; doc_type: string; status?: string | null };
   const vendorRows = (vendors ?? []) as VendorRow[];
   const emails = vendorRows.map((vendor) => vendor.email).filter((email): email is string => Boolean(email));
@@ -56,7 +56,7 @@ async function getBulkVerification(vendorIds: string[]) {
     const docs = docsByEmail.get(vendor.email) ?? [];
     const approvedMap = new Map(docs.map((doc) => [doc.doc_type, doc.status ?? null]));
     const missingDocs = REQUIRED_VENDOR_DOCS.filter((doc) => approvedMap.get(doc) !== 'approved');
-    const isApprovedByFlag = vendor.verification_status === 'approved' || vendor.is_active === true;
+    const isApprovedByFlag = vendor.verification_status === 'approved';
     const blockedByDocs = docs.length === 0 || missingDocs.length > 0 || docs.some((doc) => {
       return REQUIRED_VENDOR_DOCS.includes(doc.doc_type) && doc.status !== 'approved';
     });
@@ -85,7 +85,7 @@ export async function GET(req: Request) {
 
   const { data: vendor, error: vendorError } = await sbAdmin()
     .from('users')
-    .select('id, email, verification_status, is_active')
+    .select('id, email, verification_status')
     .eq('id', vendorId)
     .maybeSingle();
 
@@ -114,7 +114,7 @@ export async function GET(req: Request) {
 
   const missingDocs = REQUIRED_VENDOR_DOCS.filter((doc) => approvedMap.get(doc) !== 'approved');
   const hasRejected = docRows.some((doc: VendorDocRow) => REQUIRED_VENDOR_DOCS.includes(doc.doc_type) && doc.status === 'rejected');
-  const isApprovedByFlag = vendor.verification_status === 'approved' || vendor.is_active === true;
+  const isApprovedByFlag = vendor.verification_status === 'approved';
   const blockedByDocs = docRows.length === 0 || missingDocs.length > 0 || docRows.some((doc: VendorDocRow) => {
     const isRequired = REQUIRED_VENDOR_DOCS.includes(doc.doc_type);
     return isRequired && doc.status !== 'approved';

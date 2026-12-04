@@ -47,14 +47,11 @@ export async function syncVerificationForRole(email: string, role: DocRole): Pro
   if (role === 'vendedor') {
     const summary = buildDocumentSummary('vendedor', docs);
     const status = summary.operational ? 'approved' : summary.hasRejected ? 'rejected' : 'pending';
+    // users no tiene una columna is_active en producción. El estado de
+    // verificación del vendedor se representa únicamente con verification_status.
     const { error } = await sbAdmin()
       .from('users')
-      .update({
-        verification_status: status,
-        verified_at: summary.operational ? new Date().toISOString() : null,
-        is_active: summary.operational,
-        updated_at: new Date().toISOString(),
-      })
+      .update({ verification_status: status })
       .eq('email', email);
     if (error) throw error;
     return;

@@ -61,9 +61,10 @@ AS $$
   WHERE dd.status = 'approved'
     AND dd.expires_at IS NOT NULL
     AND dd.expires_at <= now()
-    -- Sólo dueños que todavía figuran como verificados/activos. Una vez que
-    -- el cron los marca como no verificados dejan de aparecer, evitando
-    -- reprocesar para siempre todo el historial de documentos vencidos.
+    -- En driver/técnico/cliente sólo dueños que todavía figuran verificados:
+    -- una vez corregidos dejan de aparecer y no se reprocesa todo el historial.
+    -- Vendedor se incluye por rol porque users no tiene un flag is_active
+    -- consistente entre entornos; sus documentos normalmente no vencen.
     AND (
       (dd.role = 'driver' AND EXISTS (
         SELECT 1 FROM public.driver_profiles dp
@@ -83,7 +84,6 @@ AS $$
         SELECT 1 FROM public.users u
         WHERE u.email = dd.driver_email
           AND u.role = 'vendedor'
-          AND (u.is_active IS TRUE OR u.verification_status = 'approved')
       ))
     )
     AND (
