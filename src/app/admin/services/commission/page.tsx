@@ -226,16 +226,18 @@ export default function ServiceCommissionPage() {
         <button
           onClick={() => setTab('pricing')}
           className={`px-4 py-2 text-sm font-medium rounded-t-lg transition-colors ${
-            tab === 'pricing' ? 'bg-white border border-b-white border-gray-200 text-[#1C1C2E]' : 'text-gray-400 hover:text-gray-700'
+            tab === 'pricing' ? 'bg-white text-gray-900' : 'text-gray-400 hover:text-gray-700'
           }`}
+          style={tab === 'pricing' ? { border: '1px solid var(--adm-border)', borderBottomColor: 'var(--adm-surface)' } : undefined}
         >
           Precios por Servicio
         </button>
         <button
           onClick={() => setTab('tecnicos')}
           className={`px-4 py-2 text-sm font-medium rounded-t-lg transition-colors ${
-            tab === 'tecnicos' ? 'bg-white border border-b-white border-gray-200 text-[#1C1C2E]' : 'text-gray-400 hover:text-gray-700'
+            tab === 'tecnicos' ? 'bg-white text-gray-900' : 'text-gray-400 hover:text-gray-700'
           }`}
+          style={tab === 'tecnicos' ? { border: '1px solid var(--adm-border)', borderBottomColor: 'var(--adm-surface)' } : undefined}
         >
           Comisión por Técnico ({tecnicos.length})
         </button>

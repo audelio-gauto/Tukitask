@@ -150,7 +150,7 @@ export default function DriverRatesPage() {
         </div>
       )}
       {success && (
-        <div style={{ background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.3)', borderRadius: 10, padding: '10px 14px', marginBottom: 16, color: '#16a34a', fontSize: '0.85rem' }}>
+        <div style={{ background: 'var(--adm-success-bg)', border: '1px solid rgba(34,197,94,0.3)', borderRadius: 10, padding: '10px 14px', marginBottom: 16, color: 'var(--adm-success-text)', fontSize: '0.85rem' }}>
           ✓ {success}
         </div>
       )}

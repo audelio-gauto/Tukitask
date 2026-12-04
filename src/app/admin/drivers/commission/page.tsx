@@ -145,7 +145,7 @@ export default function DriverCommissionPage() {
       <div className="mb-5 p-4 bg-amber-50 border border-amber-200 rounded-xl text-sm text-amber-800">
         <strong>¿Cómo funciona?</strong>
         <ul className="mt-2 space-y-1 list-disc list-inside">
-          <li><strong>Sin suscripción / Suscripción vencida:</strong> Se cobra la comisión global configurada en "Configuración de Precios" según el tipo de vehículo.</li>
+          <li><strong>Sin suscripción / Suscripción vencida:</strong> Se cobra la comisión global configurada en &ldquo;Configuración de Precios&rdquo; según el tipo de vehículo.</li>
           <li><strong>Suscripción activa:</strong> Se cobra la comisión personalizada (% y/o fija) que configures aquí — ideal para tarifas más bajas.</li>
           <li>La comisión se descuenta automáticamente de la billetera del conductor al completar cada envío.</li>
         </ul>
@@ -251,8 +251,7 @@ export default function DriverCommissionPage() {
                   )}
                   <button
                     onClick={() => isEditing ? setEditingEmail(null) : openEdit(driver)}
-                    className="px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors
-                      border-[#F5C518] text-[#1C1C2E] hover:bg-[#F5C518]"
+                    className="adm-btn-outline-accent px-3 py-1.5 rounded-lg text-xs font-medium"
                   >
                     {isEditing ? 'Cancelar' : 'Editar'}
                   </button>

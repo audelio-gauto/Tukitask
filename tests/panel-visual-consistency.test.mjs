@@ -98,3 +98,68 @@ test('admin notification bell sits next to the theme toggle and follows the them
   assert.match(bell, /var\(--adm-border\)/);
   assert.match(bell, /var\(--adm-text-primary\)/);
 });
+
+test('admin dark theme covers opacity variants, inline colors and accent surfaces', async () => {
+  const css = await read('src/app/admin/admin.css');
+  for (const snippet of [
+    '.bg-gray-50\\/30',
+    '.bg-gray-50\\/60',
+    '.bg-white\\/92',
+    '.divide-gray-50',
+    '.hover\\:bg-red-50:hover',
+    '.hover\\:bg-amber-50:hover',
+    '.hover\\:text-red-600:hover',
+    '.hover\\:text-blue-600:hover',
+    '.focus\\:ring-gray-900\\/10:focus',
+    '--adm-purple-bg:',
+    '[style*="background:#f0fdf4"]',
+    '[style*="background:#fff5f5"]',
+    '[style*="background:#f3e8ff"]',
+    '[style*="background:#fef9c3"]',
+    '[style*="color:#b45309"]',
+    '[style*="color:#2563eb"]',
+    '[style*="color:#111827"]',
+    '[style*="color:#0f172a"]',
+    '[style*="color:#1e293b"]',
+    '[style*="color:#1f2937"]',
+    '[style*="color:#334155"]',
+    '[style*="color:#374151"]',
+    '[style*="color:#475569"]',
+    '[style*="color:#64748b"]',
+    '[style*="color:#6b7280"]',
+    '[style*="color:#94a3b8"]',
+    '[style*="color:#9ca3af"]',
+    '[style*="color:#f87171"]',
+    '[style^="color: rgb(17, 24, 39)"]',
+    '[style^="color: rgb(248, 113, 113)"]',
+    '.bg-\\[\\#FEF9E7\\]',
+    '.hover\\:bg-\\[\\#FDF3C0\\]:hover',
+    '.adm-btn-outline-accent',
+    '.adm-keep-light.bg-white',
+  ]) {
+    assert.ok(css.includes(snippet), `admin.css debe incluir ${snippet}`);
+  }
+
+  const commissionTabs = await read('src/app/admin/services/commission/page.tsx');
+  assert.match(commissionTabs, /border: '1px solid var\(--adm-border\)'/);
+  assert.match(commissionTabs, /borderBottomColor: 'var\(--adm-surface\)'/);
+  assert.doesNotMatch(commissionTabs, /border-b-\[var\(--adm-surface\)\]/);
+
+  const driverCommission = await read('src/app/admin/drivers/commission/page.tsx');
+  assert.match(driverCommission, /adm-btn-outline-accent/);
+
+  const vendorOrders = await read('src/app/admin/vendors/pedidos/page.tsx');
+  assert.match(vendorOrders, /bg-\[#F5C518\] text-\[#1d2327\]/);
+
+  const reports = await read('src/app/admin/reports/page.tsx');
+  assert.match(reports, /color: 'var\(--adm-warning-text\)'/);
+  assert.match(reports, /bg: 'var\(--adm-danger-bg\)'|bg: 'var\(--adm-warning-bg\)'/);
+  assert.match(reports, /saveMsg === 'Guardado' \? 'var\(--adm-success\)' : 'var\(--adm-danger\)'/);
+
+  const bell = await read('src/components/NotificationBell.tsx');
+  assert.match(bell, /variant === 'admin' \? 'var\(--adm-danger\)'/);
+  assert.match(bell, /variant === 'admin' \? 'var\(--adm-danger-bg\)'/);
+
+  const ruta = await read('src/app/admin/ruta/page.tsx');
+  assert.match(ruta, /adm-keep-light bg-white text-gray-900/);
+});

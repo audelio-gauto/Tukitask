@@ -21,14 +21,14 @@ export default function AdminError({
       justifyContent: 'center',
       padding: '24px',
       gap: '12px',
-      color: '#fff',
+      color: 'var(--adm-text-primary)',
       textAlign: 'center',
     }}>
       <div style={{ fontSize: '3rem' }}>⚠️</div>
       <h2 style={{ fontSize: '1.2rem', fontWeight: 800, margin: 0 }}>
         Error en el panel admin
       </h2>
-      <p style={{ fontSize: '0.85rem', color: '#9ca3af', margin: 0 }}>
+      <p style={{ fontSize: '0.85rem', color: 'var(--adm-text-muted)', margin: 0 }}>
         {error?.message || 'Ocurrió un error inesperado.'}
       </p>
       <button

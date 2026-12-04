@@ -33,10 +33,10 @@ const REASON_LABELS: Record<string, { label: string; icon: IconName }> = {
 };
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
-  pending:    { label: 'Pendiente',  color: '#f59e0b', bg: 'rgba(245,158,11,0.15)' },
-  reviewing:  { label: 'Revisando', color: '#60a5fa', bg: 'rgba(96,165,250,0.15)' },
-  resolved:   { label: 'Resuelto',  color: '#4ade80', bg: 'rgba(74,222,128,0.12)' },
-  dismissed:  { label: 'Descartado',color: '#9ca3af', bg: 'rgba(156,163,175,0.12)' },
+  pending:    { label: 'Pendiente',  color: 'var(--adm-warning-text)', bg: 'var(--adm-warning-bg)' },
+  reviewing:  { label: 'Revisando', color: 'var(--adm-info-text)',    bg: 'var(--adm-info-bg)' },
+  resolved:   { label: 'Resuelto',  color: 'var(--adm-success-text)', bg: 'var(--adm-success-bg)' },
+  dismissed:  { label: 'Descartado',color: 'var(--adm-neutral-text)', bg: 'var(--adm-neutral-bg)' },
 };
 
 const ROLE_LABELS: Record<string, { label: string; icon: IconName }> = {
@@ -382,7 +382,7 @@ export default function AdminReportsPage() {
                 </button>
               )}
               {saveMsg && (
-                <p className="text-center text-sm font-semibold" style={{ color: saveMsg === 'Guardado' ? '#4ade80' : '#f87171' }}>
+                <p className="text-center text-sm font-semibold" style={{ color: saveMsg === 'Guardado' ? 'var(--adm-success)' : 'var(--adm-danger)' }}>
                   {saveMsg}
                 </p>
               )}

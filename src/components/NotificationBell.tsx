@@ -285,7 +285,11 @@ export function NotificationBell({ userEmail, className, variant, soundEnabled =
               )}
             </div>
 
-            {listError && <p role="alert" style={{ color: '#b91c1c', background: '#fef2f2', padding: '10px 16px', fontSize: '0.8rem' }}>{listError}</p>}
+            {listError && <p role="alert" style={{
+              color: variant === 'admin' ? 'var(--adm-danger)' : '#b91c1c',
+              background: variant === 'admin' ? 'var(--adm-danger-bg)' : '#fef2f2',
+              padding: '10px 16px', fontSize: '0.8rem',
+            }}>{listError}</p>}
 
             {/* List */}
             <div style={{ overflowY: 'auto', flex: 1 }}>

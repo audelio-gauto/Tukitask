@@ -609,7 +609,7 @@ export default function RutaPage() {
                   onClick={() => setMapStyle(s)}
                   className={`px-3 py-1.5 text-xs font-semibold transition-colors ${
                     mapStyle === s
-                      ? 'bg-white text-gray-900'
+                      ? 'adm-keep-light bg-white text-gray-900'
                       : 'bg-black/50 text-white/70 hover:bg-white/20'
                   }`}
                 >
@@ -662,7 +662,7 @@ export default function RutaPage() {
                 ].map(s => (
                   <div key={s.label} className="text-center min-w-[44px]">
                     <div className="text-xl font-black leading-none" style={{ color: s.color }}>{s.value}</div>
-                    <div className="text-[9px] font-bold text-gray-400 tracking-widest mt-1">{s.label}</div>
+                    <div className="text-[9px] font-bold text-gray-500 tracking-widest mt-1">{s.label}</div>
                   </div>
                 ))}
               </div>

@@ -78,7 +78,7 @@ export default function VendorPedidosPage() {
       <div className="mb-5">
         <Link
           href="/admin/orders?type=venta"
-          className="inline-flex items-center gap-2 px-4 py-2 bg-[#F5C518] text-gray-900 rounded-lg text-sm font-semibold hover:bg-[#e6b800] transition-colors"
+          className="inline-flex items-center gap-2 px-4 py-2 bg-[#F5C518] text-[#1d2327] rounded-lg text-sm font-semibold hover:bg-[#e6b800] transition-colors"
         >
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
