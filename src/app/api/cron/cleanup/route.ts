@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { serverError } from '@/lib/apiError';
+import { isCronAuthorized } from '@/lib/cronAuth';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 // Lazy proxy — createClient is only called on first request, never at build time
@@ -9,22 +10,8 @@ const sb = new Proxy({} as SupabaseClient, {
   get(_t, p) { _sb ??= createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!); return (_sb as any)[p]; },
 });
 
-// Vercel Cron Jobs envía automáticamente:
-//   Authorization: Bearer <CRON_SECRET>
-// donde CRON_SECRET está definido en las env vars del proyecto Vercel.
-// Ver: https://vercel.com/docs/cron-jobs/manage-cron-jobs#securing-cron-jobs
-function isAuthorized(req: Request): boolean {
-  const cronSecret = process.env.CRON_SECRET;
-  // Sin secreto configurado → solo permitir en desarrollo local
-  if (!cronSecret) {
-    return process.env.NODE_ENV === 'development';
-  }
-  const authHeader = req.headers.get('authorization') ?? '';
-  return authHeader === `Bearer ${cronSecret}`;
-}
-
 export async function GET(req: Request) {
-  if (!isAuthorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

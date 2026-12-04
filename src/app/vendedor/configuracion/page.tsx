@@ -2,6 +2,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { authFetch } from '@/lib/authFetch';
+import { uploadDocumentFile } from '@/lib/uploadDocument';
+import { VENDOR_DOCS as POLICY_VENDOR_DOCS } from '@/lib/documentPolicy';
 import { DEFAULT_DELIVERY_CITIES, PY_CITIES, type DeliveryCityConfig } from '@/app/tienda/data';
 
 interface StoreConfig {
@@ -32,12 +34,19 @@ const EMPTY_BANK: BankData = { banco: '', cuenta: '', alias: '', titular: '', ti
 
 const makeDefaultDeliveryCities = (): DeliveryCityConfig[] => DEFAULT_DELIVERY_CITIES.map(city => ({ ...city }));
 
-const VENDOR_DOCS = [
-  { key: 'cedula_frente', label: 'Cédula — frente', hint: 'Identificación oficial del representante', requiresExpiry: false },
-  { key: 'ruc_documento', label: 'RUC / documento tributario', hint: 'Documento fiscal o RUC', requiresExpiry: false },
-  { key: 'constancia_bancaria', label: 'Constancia bancaria', hint: 'Extracto o comprobante del banco', requiresExpiry: false },
-  { key: 'registro_comercial', label: 'Registro comercial', hint: 'Registro, acta o permiso comercial', requiresExpiry: false },
-] as const;
+const VENDOR_DOC_HINTS: Record<string, string> = {
+  cedula_frente:       'Identificación oficial del representante',
+  ruc_documento:       'Documento fiscal o RUC',
+  constancia_bancaria: 'Extracto o comprobante del banco',
+  registro_comercial:  'Registro, acta o permiso comercial',
+};
+
+const VENDOR_DOCS = POLICY_VENDOR_DOCS.map(def => ({
+  key: def.key,
+  label: def.label,
+  hint: VENDOR_DOC_HINTS[def.key] ?? '',
+  requiresExpiry: def.requiresExpiry,
+}));
 
 const DAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
 const DAYS_FULL = ['lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo'];
@@ -132,25 +141,9 @@ export default function ConfiguracionPage() {
     if (!vendorEmail) return;
     setVendorDocUploading(prev => ({ ...prev, [docType]: true }));
     try {
-      const arrayBuffer = await file.arrayBuffer();
-      const bytes = new Uint8Array(arrayBuffer);
-      let binary = '';
-      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-      const base64 = btoa(binary);
-      const res = await authFetch('/api/upload-driver-doc', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: vendorEmail,
-          doc_type: docType,
-          base64,
-          mimeType: file.type,
-          role: 'vendedor',
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok || json.error) {
-        setBankMsg({ ok: false, text: json.error || 'No se pudo subir el documento.' });
+      const result = await uploadDocumentFile({ file, docType, role: 'vendedor' });
+      if (result.error) {
+        setBankMsg({ ok: false, text: result.error });
       } else {
         setVendorDocStatus(prev => ({ ...prev, [docType]: { status: 'pending' } }));
         setBankMsg({ ok: true, text: 'Documento enviado para revisión.' });

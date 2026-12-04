@@ -9,6 +9,27 @@ import { useRouter } from 'next/navigation';
 import { clearAppMode, getRealRole, TASKER_ROLES } from '@/lib/modeSwitch';
 import { Icon, type IconName } from '@/components/Icon';
 import AccountSections from '@/components/AccountSections';
+import { uploadDocumentFile } from '@/lib/uploadDocument';
+import {
+  docStatusLabel,
+  isExpired,
+  CLIENT_DOCS as POLICY_CLIENT_DOCS,
+  type DocDerivedStatus,
+} from '@/lib/documentPolicy';
+
+const CLIENT_DOC_META: Record<string, { icon: IconName; hint: string }> = {
+  selfie_cedula: { icon: 'camera', hint: 'Cara y cedula visibles' },
+  cedula_frente: { icon: 'document', hint: 'Con fecha de vencimiento visible' },
+};
+
+const ID_DOCS: { key: string; icon: IconName; label: string; hint: string; requiresExpiry: boolean }[] =
+  POLICY_CLIENT_DOCS.map(def => ({
+    key: def.key,
+    label: def.label,
+    requiresExpiry: def.requiresExpiry,
+    icon: CLIENT_DOC_META[def.key]?.icon ?? 'document',
+    hint: CLIENT_DOC_META[def.key]?.hint ?? '',
+  }));
 
 function StarDisplay({ rating, total }: { rating: number; total: number }) {
   if (!rating) return null;
@@ -78,11 +99,6 @@ export default function ClientSettingsPage() {
   const [idExpiries,  setIdExpiries]  = useState<Record<string, string>>({});
   const [idUploading, setIdUploading] = useState<Record<string, boolean>>({});
 
-  const ID_DOCS: { key: string; icon: IconName; label: string; hint: string; requiresExpiry: boolean }[] = [
-    { key: 'selfie_cedula', icon: 'camera', label: 'Selfie sosteniendo tu cedula', hint: 'Cara y cedula visibles', requiresExpiry: false },
-    { key: 'cedula_frente', icon: 'document', label: 'Cedula — frente', hint: 'Con fecha de vencimiento visible', requiresExpiry: true },
-  ];
-
   const loadIdDocs = useCallback(async () => {
     if (!email) return;
     try {
@@ -111,25 +127,45 @@ export default function ClientSettingsPage() {
 
   useEffect(() => { loadIdDocs(); loadVerified(); }, [loadIdDocs, loadVerified]);
 
+  const idExpiryTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  useEffect(() => () => {
+    for (const timer of Object.values(idExpiryTimers.current)) clearTimeout(timer);
+  }, []);
+
+  function updateIdExpiry(docKey: string, dateValue: string) {
+    setIdExpiries(p => ({ ...p, [docKey]: dateValue }));
+    if (!email || !idDocs[docKey]) return;
+    const previous = idExpiryTimers.current[docKey];
+    if (previous) clearTimeout(previous);
+    idExpiryTimers.current[docKey] = setTimeout(async () => {
+      try {
+        const res = await authFetch('/api/upload-driver-doc', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, doc_type: docKey, expires_at: dateValue || null, role: 'client' }),
+        });
+        const json = await res.json();
+        if (json.resetToPending) {
+          setIdDocs(p => ({ ...p, [docKey]: { ...p[docKey], status: 'pending', rejection_reason: undefined } }));
+        }
+      } catch { /* non-fatal */ }
+    }, 800);
+  }
+
   const uploadIdDoc = async (docType: string, file: File) => {
     if (!email) return;
     setIdUploading(p => ({ ...p, [docType]: true }));
     try {
-      const arrayBuffer = await file.arrayBuffer();
-      const bytes = new Uint8Array(arrayBuffer);
-      let binary = '';
-      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-      const base64   = btoa(binary);
-      const expiresAt = idExpiries[docType] || null;
-      const res = await authFetch('/api/upload-driver-doc', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, doc_type: docType, base64, mimeType: file.type, role: 'client', expires_at: expiresAt }),
-      });
-      const json = await res.json();
-      if (json.error) { showToast('Error: ' + json.error); }
-      else {
-        setIdDocs(p => ({ ...p, [docType]: { ...p[docType], status: 'pending', rejection_reason: undefined } }));
+      const savedExpiry = idExpiries[docType] || idDocs[docType]?.expires_at?.slice(0, 10) || null;
+      const expiresAt = savedExpiry && !isExpired(savedExpiry) ? savedExpiry : null;
+      const result = await uploadDocumentFile({ file, docType, role: 'client', expiresAt });
+      if (result.error) {
+        showToast('Error: ' + result.error);
+      } else {
+        setIdDocs(p => ({
+          ...p,
+          [docType]: { ...p[docType], status: 'pending', rejection_reason: undefined, expires_at: result.expiresAt || expiresAt || undefined },
+        }));
         showToast('Documento enviado - pendiente de revision');
       }
     } catch { showToast('Error al subir documento'); }
@@ -154,7 +190,7 @@ export default function ClientSettingsPage() {
         body: JSON.stringify({ email, base64, mimeType: file.type, role: 'client' }),
       });
       const json = await res.json();
-      if (json.url) { setProfilePhoto(json.url + '?t=' + Date.now()); showToast('Foto actualizada'); }
+      if (json.url) { setProfilePhoto(json.url + '?t=' + file.lastModified); showToast('Foto actualizada'); }
       else showToast(json.error || 'Error al subir foto');
     } catch { showToast('Error de conexión'); }
     setUploading(false);
@@ -263,12 +299,17 @@ export default function ClientSettingsPage() {
 
         {/* ── Verificar identidad ── */}
         {(() => {
-          const approvedCount = ID_DOCS.filter(d => idDocs[d.key]?.status === 'approved').length;
+          const approvedCount = ID_DOCS.filter(d => {
+            const ds = idDocs[d.key];
+            return ds?.status === 'approved' && !isExpired(ds.expires_at);
+          }).length;
           const hasRejected   = ID_DOCS.some(d => idDocs[d.key]?.status === 'rejected');
+          const hasExpired    = ID_DOCS.some(d => idDocs[d.key]?.status === 'approved' && isExpired(idDocs[d.key]?.expires_at));
           const allApproved   = approvedCount === ID_DOCS.length;
-          const bgCol    = isVerified ? 'var(--stat-success-bg)' : hasRejected ? 'var(--alert-error-bg)' : approvedCount > 0 ? 'var(--alert-warning-bg)' : 'var(--surface-2)';
-          const bdCol    = isVerified ? 'var(--stat-success-border)' : hasRejected ? 'var(--alert-error-border)' : approvedCount > 0 ? 'var(--alert-warning-border)' : 'var(--border-subtle)';
-          const headerIcon: IconName = isVerified ? 'check' : hasRejected ? 'x' : approvedCount > 0 ? 'clock' : 'document';
+          const verifiedActive = isVerified && allApproved && !hasExpired;
+          const bgCol    = verifiedActive ? 'var(--stat-success-bg)' : hasRejected || hasExpired ? 'var(--alert-error-bg)' : approvedCount > 0 ? 'var(--alert-warning-bg)' : 'var(--surface-2)';
+          const bdCol    = verifiedActive ? 'var(--stat-success-border)' : hasRejected || hasExpired ? 'var(--alert-error-border)' : approvedCount > 0 ? 'var(--alert-warning-border)' : 'var(--border-subtle)';
+          const headerIcon: IconName = verifiedActive ? 'check' : hasRejected || hasExpired ? 'x' : approvedCount > 0 ? 'clock' : 'document';
           return (
             <div id="cuenta-documentos" className="client-form-card" hidden={accountSection !== 'cuenta-documentos'} style={{ padding: 0, overflow: 'hidden', scrollMarginTop: 80 }}>
               <button
@@ -282,11 +323,13 @@ export default function ClientSettingsPage() {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <Icon name={headerIcon} size={16} color={isVerified ? '#10b981' : hasRejected ? '#ef4444' : approvedCount > 0 ? '#f59e0b' : 'var(--text-muted)'} />
+                  <Icon name={headerIcon} size={16} color={verifiedActive ? '#10b981' : hasRejected || hasExpired ? '#ef4444' : approvedCount > 0 ? '#f59e0b' : 'var(--text-muted)'} />
                   <div style={{ textAlign: 'left' }}>
                     <p style={{ margin: 0, fontWeight: 800, fontSize: '0.9rem', color: 'var(--text-primary)' }}>Verificar tu identidad</p>
                     <p style={{ margin: '2px 0 0', fontSize: '0.73rem', color: 'var(--text-secondary)' }}>
-                      {isVerified ? 'Identidad verificada — badge activo en tu perfil'
+                      {verifiedActive ? 'Identidad verificada — badge activo en tu perfil'
+                        : hasExpired ? `${approvedCount}/${ID_DOCS.length} aprobados · cédula vencida`
+                        : isVerified ? `${approvedCount}/${ID_DOCS.length} aprobados · en revisión`
                         : allApproved ? 'Documentos enviados — en revisión'
                         : hasRejected ? `${approvedCount}/${ID_DOCS.length} aprobados · documentos rechazados`
                         : approvedCount > 0 ? `${approvedCount}/${ID_DOCS.length} aprobados · opcional`
@@ -307,8 +350,11 @@ export default function ClientSettingsPage() {
                   {ID_DOCS.map(doc => {
                     const ds        = idDocs[doc.key];
                     const isUp      = idUploading[doc.key];
-                    const isLocked  = ds?.status === 'approved';
-                    const needsDate = doc.requiresExpiry && !idExpiries[doc.key];
+                    const expAt     = idExpiries[doc.key] || ds?.expires_at;
+                    const expired   = ds?.status === 'approved' && isExpired(expAt);
+                    const isLocked  = ds?.status === 'approved' && !expired && (!doc.requiresExpiry || Boolean(expAt));
+                    const needsDate = doc.requiresExpiry && !expAt;
+                    const displayStatus: DocDerivedStatus = expired ? 'expired' : ((ds?.status as DocDerivedStatus | undefined) ?? 'missing');
                     return (
                       <div key={doc.key}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', background: 'var(--input-bg)', borderRadius: 12, border: '1px solid var(--border-subtle)' }}>
@@ -321,8 +367,12 @@ export default function ClientSettingsPage() {
                             {ds?.rejection_reason && <p style={{ margin: 0, fontSize: '0.7rem', color: '#dc2626' }}>↳ {ds.rejection_reason}</p>}
                           </div>
                           {ds && (
-                            <span style={{ flexShrink: 0, borderRadius: 99, padding: '2px 8px', fontSize: '0.68rem', fontWeight: 700, background: ds.status === 'approved' ? '#d1fae5' : ds.status === 'rejected' ? '#fee2e2' : '#fef3c7', color: ds.status === 'approved' ? '#065f46' : ds.status === 'rejected' ? '#991b1b' : '#92400e' }}>
-                              {ds.status === 'approved' ? 'Aprobado' : ds.status === 'rejected' ? 'Rechazado' : 'Pendiente'}
+                            <span style={{ flexShrink: 0, borderRadius: 99, padding: '2px 8px', fontSize: '0.68rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4,
+                              background: displayStatus === 'approved' ? '#d1fae5' : displayStatus === 'expired' || displayStatus === 'rejected' ? '#fee2e2' : displayStatus === 'pending' ? '#fef3c7' : '#f3f4f6',
+                              color: displayStatus === 'approved' ? '#065f46' : displayStatus === 'expired' || displayStatus === 'rejected' ? '#991b1b' : displayStatus === 'pending' ? '#92400e' : '#6b7280',
+                            }}>
+                              <Icon name={displayStatus === 'approved' ? 'check' : displayStatus === 'expired' || displayStatus === 'rejected' ? 'x' : displayStatus === 'pending' ? 'clock' : 'document'} size={10} />
+                              {docStatusLabel(displayStatus)}
                             </span>
                           )}
                           {isUp ? (
@@ -340,14 +390,14 @@ export default function ClientSettingsPage() {
                           ) : (
                             <label style={{ flexShrink: 0, cursor: 'pointer', padding: '5px 10px', borderRadius: 8, background: ds?.status === 'rejected' ? '#fff7f7' : '#f0f9ff', color: ds?.status === 'rejected' ? '#dc2626' : '#0284c7', fontSize: '0.72rem', fontWeight: 700, border: '1.5px solid', borderColor: ds?.status === 'rejected' ? '#fca5a5' : '#bae6fd', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                               {ds ? '↑ Re-subir' : '↑ Subir'}
-                              <input type="file" accept="image/jpeg,image/png,image/webp" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) uploadIdDoc(doc.key, f); e.target.value = ''; }} />
+                              <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) uploadIdDoc(doc.key, f); e.target.value = ''; }} />
                             </label>
                           )}
                         </div>
                         {doc.requiresExpiry && !isLocked && (
                           <div style={{ marginTop: 4, paddingLeft: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
                             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Vencimiento cédula:</span>
-                            <input type="date" value={idExpiries[doc.key] || ''} onChange={e => setIdExpiries(p => ({ ...p, [doc.key]: e.target.value }))} style={{ fontSize: '0.78rem', padding: '3px 8px', borderRadius: 8, border: '1.5px solid var(--input-border)', background: 'var(--input-bg)', color: 'var(--input-text)' }} />
+                            <input type="date" min={new Date().toISOString().slice(0, 10)} value={idExpiries[doc.key] || ''} onChange={e => updateIdExpiry(doc.key, e.target.value)} style={{ fontSize: '0.78rem', padding: '3px 8px', borderRadius: 8, border: '1.5px solid var(--input-border)', background: 'var(--input-bg)', color: 'var(--input-text)' }} />
                           </div>
                         )}
                       </div>

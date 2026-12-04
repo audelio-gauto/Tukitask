@@ -12,6 +12,7 @@ import { getGreeting } from '@/lib/greeting';
 import RequestsFeed, { type FeedItem, type RateConfig } from '@/components/RequestsFeed';
 import { Icon } from '@/components/Icon';
 import { FeedRefreshGate, type FeedRefreshRequest } from '@/lib/feedRefreshGate';
+import type { DocumentSummary } from '@/lib/documentPolicy';
 
 // Mapbox GL must be loaded client-side only (no SSR)
 const WorkerMap = dynamic(() => import('@/components/WorkerMap'), { ssr: false });
@@ -85,8 +86,8 @@ export default function DriverDashboard() {
 
   const [docAlerts, setDocAlerts] = useState<{ expired: string[]; soon: string[]; notApproved: string[] }>({ expired: [], soon: [], notApproved: [] });
   const [docCounts, setDocCounts] = useState<{ approved: number; pending: number; rejected: number; missing: number }>({ approved: 0, pending: 0, rejected: 0, missing: 0 });
+  const [docRequired, setDocRequired] = useState(7);
   const [docsLoaded, setDocsLoaded] = useState(false);
-  const DRIVER_TOTAL_DOCS = 7;
   /** Vehicle types with ALL required docs approved */
   const [approvedVehicleTypes, setApprovedVehicleTypes] = useState<Set<string>>(new Set()); // cedula_frente, antecedentes, domicilio + 4 vehicle docs (registro_frente, registro_dorso, cedula_verde_frente, cedula_verde_dorso)
 
@@ -322,42 +323,34 @@ export default function DriverDashboard() {
     authFetch(`/api/upload-driver-doc?email=${encodeURIComponent(email)}`)
       .then(r => r.json())
       .then(j => {
-        const criticalKeys = new Set(['cedula_frente', 'antecedentes',
-          'moto_registro_frente', 'auto_registro_frente', 'moto_carro_registro_frente', 'camion_registro_frente']);
-        const now = Date.now();
-        const tenDays = 10 * 24 * 60 * 60 * 1000;
-        const expired: string[] = [];
-        const soon: string[] = [];
-        const notApproved: string[] = [];
-        let cApproved = 0, cPending = 0, cRejected = 0;
-        const docs = j.docs || [];
-        for (const d of docs) {
-          if (d.status === 'approved') cApproved++;
-          else if (d.status === 'pending') cPending++;
-          else if (d.status === 'rejected') cRejected++;
-          if (d.status !== 'approved') notApproved.push(d.doc_type);
-          if (!criticalKeys.has(d.doc_type) || !d.expires_at) continue;
-          const ms = new Date(d.expires_at).getTime() - now;
-          if (ms <= 0) expired.push(d.doc_type);
-          else if (ms <= tenDays) soon.push(d.doc_type);
-        }
-        setDocCounts({ approved: cApproved, pending: cPending, rejected: cRejected, missing: Math.max(0, DRIVER_TOTAL_DOCS - docs.length) });
-        setDocAlerts({ expired, soon, notApproved });
+        const summary = j.summary as DocumentSummary | null;
+        if (!summary) { setDocsLoaded(true); return; }
+
+        setDocCounts({
+          approved: summary.counts.approved,
+          pending: summary.counts.pending,
+          rejected: summary.counts.rejected,
+          missing: summary.counts.missing,
+        });
+        setDocRequired(summary.items.length || 7);
+        setDocAlerts({
+          expired: summary.alerts.expired,
+          soon: summary.alerts.soon,
+          notApproved: summary.alerts.notApproved,
+        });
         setDocsLoaded(true);
-        // Compute per-vehicle-type approval status
-        const PERSONAL_KEYS = ['cedula_frente', 'antecedentes', 'domicilio'];
-        const VEH_DOC_KEYS  = ['registro_frente', 'registro_dorso', 'cedula_verde_frente', 'cedula_verde_dorso'];
-        const statusMap: Record<string, string> = {};
-        for (const d of docs) statusMap[d.doc_type] = d.status;
-        const approved = new Set<string>();
-        for (const vt of ['moto', 'auto', 'moto_carro', 'camion']) {
-          const needed = [...PERSONAL_KEYS, ...VEH_DOC_KEYS.map(k => `${vt}_${k}`)];
-          if (needed.every(k => statusMap[k] === 'approved')) approved.add(vt);
-        }
+
+        // Vehículos con todos los documentos requeridos aprobados y vigentes.
+        const approved = new Set<string>(
+          ((j.vehicleSummaries || []) as DocumentSummary[])
+            .filter(v => v.operational)
+            .map(v => v.vehicleType)
+            .filter((v): v is string => Boolean(v)),
+        );
         setApprovedVehicleTypes(approved);
-        // Si hay docs vencidos, no aprobados o faltantes, forzar offline
-        const missing = Math.max(0, DRIVER_TOTAL_DOCS - docs.length);
-        if (expired.length > 0 || notApproved.length > 0 || missing > 0) {
+
+        // Si el vehículo activo no está habilitado, no puede conectarse.
+        if (!summary.operational) {
           setAvailable(false);
           setDriverAvailability(false);
         }
@@ -1043,13 +1036,13 @@ export default function DriverDashboard() {
           )}
 
           {/* Tarjeta de estado de documentos */}
-          {docsLoaded && (docCounts.approved < DRIVER_TOTAL_DOCS || docAlerts.expired.length > 0 || docAlerts.soon.length > 0 || docAlerts.notApproved.length > 0) && (() => {
+          {docsLoaded && (docCounts.approved < docRequired || docAlerts.expired.length > 0 || docAlerts.soon.length > 0 || docAlerts.notApproved.length > 0) && (() => {
             const hasError = docAlerts.expired.length > 0 || docCounts.rejected > 0;
-            const pct = Math.round((docCounts.approved / DRIVER_TOTAL_DOCS) * 100);
-            const barColor = hasError ? '#ef4444' : docCounts.approved === DRIVER_TOTAL_DOCS ? '#22c55e' : '#F5C518';
+            const pct = Math.round((docCounts.approved / Math.max(1, docRequired)) * 100);
+            const barColor = hasError ? '#ef4444' : docCounts.approved === docRequired ? '#22c55e' : '#F5C518';
             // Ring dimensions
             const R = 18, CIRC = 2 * Math.PI * R;
-            const dash = CIRC * (docCounts.approved / DRIVER_TOTAL_DOCS);
+            const dash = CIRC * (docCounts.approved / Math.max(1, docRequired));
             return (
               <Link href="/driver/settings" style={{ display: 'block', textDecoration: 'none', marginBottom: '0.75rem' }}>
                 <div style={{
@@ -1073,7 +1066,7 @@ export default function DriverDashboard() {
                         justifyContent: 'center', fontSize: '0.62rem', fontWeight: 800,
                         color: barColor, lineHeight: 1,
                       }}>
-                        {docCounts.approved}/{DRIVER_TOTAL_DOCS}
+                        {docCounts.approved}/{docRequired}
                       </span>
                     </div>
                     <div style={{ flex: 1, minWidth: 0 }}>

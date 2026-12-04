@@ -13,6 +13,7 @@ import RequestsFeed, { type FeedItem } from '@/components/RequestsFeed';
 import { Icon } from '@/components/Icon';
 import { setTecnicoAvailability } from '@/lib/tecnicoAvailability';
 import { setDriverBubbleBadge } from '@/lib/driverMode';
+import type { DocumentSummary } from '@/lib/documentPolicy';
 
 const WorkerMap = dynamic(() => import('@/components/WorkerMap'), { ssr: false });
 
@@ -79,48 +80,42 @@ export default function TecnicoDashboard() {
   // ── Document expiry alerts ────────────────────────────────────────────────
   const [docAlerts, setDocAlerts] = useState<{ expired: string[]; soon: string[]; notApproved: string[] }>({ expired: [], soon: [], notApproved: [] });
   const [docCounts, setDocCounts] = useState<{ approved: number; pending: number; rejected: number; missing: number }>({ approved: 0, pending: 0, rejected: 0, missing: 0 });
+  const [docRequired, setDocRequired] = useState(4);
   const [docsLoaded, setDocsLoaded] = useState(false);
   useEffect(() => {
     if (!email) return;
-    const criticalKeys = ['cedula_frente', 'antecedentes'];
     authFetch(`/api/upload-driver-doc?email=${encodeURIComponent(email)}`)
       .then(r => r.json())
       .then(j => {
-        const expired: string[] = [];
-        const soon: string[] = [];
-        const notApproved: string[] = [];
-        const TEN_DAYS = 10 * 24 * 60 * 60 * 1000;
-        const docs = j.docs || [];
-        let cApproved = 0, cPending = 0, cRejected = 0;
-        for (const d of docs) {
-          if (d.status === 'approved') cApproved++;
-          else if (d.status === 'pending') cPending++;
-          else if (d.status === 'rejected') cRejected++;
-          if (d.status !== 'approved') notApproved.push(d.doc_type);
-          if (!criticalKeys.includes(d.doc_type)) continue;
-          if (!d.expires_at) continue;
-          const ms = new Date(d.expires_at).getTime() - Date.now();
-          if (ms <= 0) expired.push(d.doc_type);
-          else if (ms <= TEN_DAYS) soon.push(d.doc_type);
-        }
-        setDocCounts({ approved: cApproved, pending: cPending, rejected: cRejected, missing: Math.max(0, 4 - docs.length) });
-        setDocAlerts({ expired, soon, notApproved });
+        const summary = j.summary as DocumentSummary | null;
+        if (!summary) { setDocsLoaded(true); return; }
+
+        setDocCounts({
+          approved: summary.counts.approved,
+          pending: summary.counts.pending,
+          rejected: summary.counts.rejected,
+          missing: summary.counts.missing,
+        });
+        setDocRequired(summary.items.length || 4);
+        setDocAlerts({
+          expired: summary.alerts.expired,
+          soon: summary.alerts.soon,
+          notApproved: summary.alerts.notApproved,
+        });
         setDocsLoaded(true);
-        // Only block if critical docs expired OR any doc explicitly rejected
-        // Pending docs (awaiting review) do NOT block the tecnico from receiving work
-        const hasRejected = docs.filter((d: { status: string }) => d.status === 'rejected').length > 0;
-        if (expired.length > 0 || hasRejected) {
-          // Force offline — expired or rejected critical docs
+
+        // Sólo bloquean documentos vencidos o rechazados. Los pendientes
+        // pueden seguir recibiendo solicitudes mientras esperan revisión.
+        if (summary.counts.expired > 0 || summary.counts.rejected > 0) {
           setAvailable(false);
           setTecnicoAvailability(false);
           try {
             localStorage.setItem('tecnico_doc_blocked', 'true');
           } catch {}
         } else {
-          // All docs approved — if the system previously forced them offline, auto-restore connection
           try {
             const wasDocBlocked = localStorage.getItem('tecnico_doc_blocked') === 'true';
-            if (wasDocBlocked) {
+            if (wasDocBlocked && summary.operational) {
               setAvailable(true);
               setTecnicoAvailability(true);
               localStorage.removeItem('tecnico_doc_blocked');
@@ -872,7 +867,7 @@ export default function TecnicoDashboard() {
           )}
 
           {/* Mis documentos status card */}
-          {docsLoaded && (docCounts.approved < 4 || docAlerts.expired.length > 0 || docAlerts.soon.length > 0 || docAlerts.notApproved.length > 0) && (
+          {docsLoaded && (docCounts.approved < docRequired || docAlerts.expired.length > 0 || docAlerts.soon.length > 0 || docAlerts.notApproved.length > 0) && (
             <Link href="/tecnico/settings?scroll=docs" style={{ display: 'block', textDecoration: 'none', marginBottom: '0.75rem' }}>
               <div style={{
                 padding: '0.85rem 1rem', borderRadius: 14,
@@ -891,7 +886,7 @@ export default function TecnicoDashboard() {
                     <p style={{ margin: '2px 0 0', fontSize: '0.73rem', color: '#4b5563' }}>
                       {docAlerts.expired.length > 0
                         ? 'Documentos vencidos — no podés conectarte'
-                        : `${docCounts.approved}/4 aprobados${docCounts.pending > 0 ? ` · ${docCounts.pending} pendiente${docCounts.pending > 1 ? 's' : ''}` : ''}${docCounts.rejected > 0 ? ` · ${docCounts.rejected} rechazado${docCounts.rejected > 1 ? 's' : ''}` : ''}${docCounts.missing > 0 ? ` · ${docCounts.missing} sin subir` : ''}${docAlerts.soon.length > 0 ? ' · próximos a vencer' : ''}`
+                        : `${docCounts.approved}/${docRequired} aprobados${docCounts.pending > 0 ? ` · ${docCounts.pending} pendiente${docCounts.pending > 1 ? 's' : ''}` : ''}${docCounts.rejected > 0 ? ` · ${docCounts.rejected} rechazado${docCounts.rejected > 1 ? 's' : ''}` : ''}${docCounts.missing > 0 ? ` · ${docCounts.missing} sin subir` : ''}${docAlerts.soon.length > 0 ? ' · próximos a vencer' : ''}`
                       }
                     </p>
                   </div>

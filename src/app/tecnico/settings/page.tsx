@@ -8,13 +8,31 @@ import { setAppMode, saveRealRole } from '@/lib/modeSwitch';
 import DriverScreenLayout from '../../driver/components/DriverScreenLayout';
 import { Icon } from '@/components/Icon';
 import AccountSections from '@/components/AccountSections';
+import { uploadDocumentFile } from '@/lib/uploadDocument';
+import {
+  docStatusLabel,
+  isExpired,
+  TECNICO_DOCS as POLICY_TECNICO_DOCS,
+  type DocDerivedStatus,
+} from '@/lib/documentPolicy';
+import type { IconName } from '@/components/Icon';
 
-const TECNICO_DOC_TYPES: { key: string; label: string; icon: React.ComponentProps<typeof Icon>['name']; hint?: string; requiresExpiry?: boolean }[] = [
-  { key: 'selfie_cedula', label: 'Selfie sosteniendo tu cedula', icon: 'camera', hint: 'Cara y cedula visibles' },
-  { key: 'cedula_frente', label: 'Cedula — frente',              icon: 'document', requiresExpiry: true },
-  { key: 'antecedentes',  label: 'Antecedentes policiales',      icon: 'clipboard', hint: 'Vigente', requiresExpiry: true },
-  { key: 'domicilio',     label: 'Comprobante de domicilio',     icon: 'home', hint: 'ANDE, agua o internet' },
-];
+type TecnicoDocEntry = { key: string; label: string; icon: IconName; hint?: string; requiresExpiry: boolean };
+
+const TECNICO_DOC_META: Record<string, { icon: IconName; hint?: string }> = {
+  selfie_cedula: { icon: 'camera', hint: 'Cara y cedula visibles' },
+  cedula_frente: { icon: 'document' },
+  antecedentes:  { icon: 'clipboard', hint: 'Vigente' },
+  domicilio:     { icon: 'home', hint: 'ANDE, agua o internet' },
+};
+
+const TECNICO_DOC_TYPES: TecnicoDocEntry[] = POLICY_TECNICO_DOCS.map(def => ({
+  key: def.key,
+  label: def.label,
+  requiresExpiry: def.requiresExpiry,
+  icon: TECNICO_DOC_META[def.key]?.icon ?? 'document',
+  hint: TECNICO_DOC_META[def.key]?.hint,
+}));
 
 export default function TecnicoSettings() {
   const { email, displayName, profilePhoto: ctxPhoto, setProfilePhoto: setCtxPhoto } = useWorkerContext();
@@ -141,12 +159,17 @@ export default function TecnicoSettings() {
       .catch(() => {});
   }, [email]);
 
-  const expiryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const expiryTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  useEffect(() => () => {
+    for (const timer of Object.values(expiryTimers.current)) clearTimeout(timer);
+  }, []);
+
   const updateExpiry = (docKey: string, dateValue: string) => {
     if (!email) return;
     setDocExpiries(prev => ({ ...prev, [docKey]: dateValue }));
-    if (expiryTimer.current) clearTimeout(expiryTimer.current);
-    expiryTimer.current = setTimeout(async () => {
+    const previous = expiryTimers.current[docKey];
+    if (previous) clearTimeout(previous);
+    expiryTimers.current[docKey] = setTimeout(async () => {
       try {
         const res = await authFetch('/api/upload-driver-doc', {
           method: 'PATCH',
@@ -160,6 +183,29 @@ export default function TecnicoSettings() {
       } catch {}
     }, 800);
   };
+
+  async function uploadDoc(docKey: string, file: File) {
+    if (!email || !file) return;
+    setDocUploading(prev => ({ ...prev, [docKey]: true }));
+    setError(null);
+    try {
+      const savedExpiry = docExpiries[docKey] || docStatus[docKey]?.expires_at?.slice(0, 10) || null;
+      const expiresAt = savedExpiry && !isExpired(savedExpiry) ? savedExpiry : null;
+      const result = await uploadDocumentFile({ file, docType: docKey, role: 'tecnico', expiresAt });
+      if (result.error) {
+        setError(result.error);
+      } else {
+        setDocStatus(prev => ({
+          ...prev,
+          [docKey]: { status: 'pending', expires_at: result.expiresAt || expiresAt || undefined },
+        }));
+        setSuccess('Documento enviado — en revisión.');
+      }
+    } catch {
+      setError('Error al subir el documento');
+    }
+    setDocUploading(prev => ({ ...prev, [docKey]: false }));
+  }
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -343,9 +389,11 @@ export default function TecnicoSettings() {
             {TECNICO_DOC_TYPES.map(doc => {
               const ds = docStatus[doc.key];
               const isUploading = docUploading[doc.key];
-              const _expAtT = docExpiries[doc.key] || ds?.expires_at;
-              const isLocked = ds?.status === 'approved' && !(_expAtT && new Date(_expAtT).getTime() <= Date.now());
-              const needsExpiry = doc.requiresExpiry && !docExpiries[doc.key];
+              const expAt = docExpiries[doc.key] || ds?.expires_at;
+              const expired = ds?.status === 'approved' && isExpired(expAt);
+              const isLocked = ds?.status === 'approved' && !expired && (!doc.requiresExpiry || Boolean(expAt));
+              const needsExpiry = doc.requiresExpiry && !docExpiries[doc.key] && !expAt;
+              const displayStatus: DocDerivedStatus = expired ? 'expired' : ((ds?.status as DocDerivedStatus | undefined) ?? 'missing');
               return (
                 <div key={doc.key} style={{ padding: '10px 12px', background: 'var(--doc-card-bg)', borderRadius: 12, border: '1px solid var(--doc-card-border)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -360,12 +408,12 @@ export default function TecnicoSettings() {
                   {ds && (
                     <span style={{
                       flexShrink: 0, borderRadius: 99, padding: '2px 8px', fontSize: '0.68rem', fontWeight: 700,
-                      background: ds.status === 'approved' ? 'var(--stat-success-bg)' : ds.status === 'rejected' ? 'var(--stat-danger-bg)' : 'var(--alert-warning-bg)',
-                      color: ds.status === 'approved' ? 'var(--stat-success-text)' : ds.status === 'rejected' ? 'var(--stat-danger-text)' : 'var(--alert-warning-title)',
+                      background: displayStatus === 'approved' ? 'var(--stat-success-bg)' : displayStatus === 'expired' || displayStatus === 'rejected' ? 'var(--stat-danger-bg)' : displayStatus === 'pending' ? 'var(--alert-warning-bg)' : 'var(--surface-2)',
+                      color: displayStatus === 'approved' ? 'var(--stat-success-text)' : displayStatus === 'expired' || displayStatus === 'rejected' ? 'var(--stat-danger-text)' : displayStatus === 'pending' ? 'var(--alert-warning-title)' : 'var(--text-muted)',
                     }}>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <Icon name={ds.status === 'approved' ? 'check' : ds.status === 'rejected' ? 'x' : 'clock'} size={10} />
-                        {ds.status === 'approved' ? 'Verificado' : ds.status === 'rejected' ? 'Rechazado' : 'Pendiente'}
+                        <Icon name={displayStatus === 'approved' ? 'check' : displayStatus === 'expired' || displayStatus === 'rejected' ? 'x' : displayStatus === 'pending' ? 'clock' : 'document'} size={10} />
+                        {docStatusLabel(displayStatus)}
                       </span>
                     </span>
                   )}
@@ -401,26 +449,10 @@ export default function TecnicoSettings() {
                         type="file"
                         accept="image/jpeg,image/png,image/webp,application/pdf"
                         style={{ display: 'none' }}
-                        onChange={async e => {
+                        onChange={e => {
                           const file = e.target.files?.[0];
-                          if (!file || !email) return;
                           e.target.value = '';
-                          setDocUploading(prev => ({ ...prev, [doc.key]: true }));
-                          try {
-                            const buf = await file.arrayBuffer();
-                            const bytes = new Uint8Array(buf);
-                            let bin = '';
-                            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-                            const res = await authFetch('/api/upload-driver-doc', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ email, doc_type: doc.key, base64: btoa(bin), mimeType: file.type, role: 'tecnico' }),
-                            });
-                            const json = await res.json();
-                            if (json.error) setError(json.error);
-                            else { setDocStatus(prev => ({ ...prev, [doc.key]: { status: 'pending' } })); setSuccess('Documento enviado — en revisión.'); }
-                          } catch { setError('Error al subir el documento'); }
-                          setDocUploading(prev => ({ ...prev, [doc.key]: false }));
+                          if (file) void uploadDoc(doc.key, file);
                         }}
                       />
                     </label>
@@ -439,6 +471,7 @@ export default function TecnicoSettings() {
                       ) : (
                         <input
                           type="date"
+                          min={new Date().toISOString().slice(0, 10)}
                           value={docExpiries[doc.key] || ''}
                           onChange={e => updateExpiry(doc.key, e.target.value)}
                           style={{ fontSize: '0.75rem', border: '1px solid var(--input-border)', borderRadius: 6, padding: '2px 6px', color: 'var(--input-text)', background: 'var(--input-bg)', outline: 'none', flex: 1 }}

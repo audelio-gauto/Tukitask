@@ -1,8 +1,23 @@
 import { NextResponse } from 'next/server';
 import { getAuthAdmin, sbAdmin, unauthorized } from '@/lib/apiAuth';
 import { sendEmailToDriver } from '@/lib/notify';
+import { syncVerificationForRole } from '@/lib/documentVerificationSync';
+import {
+  buildDocumentSummary,
+  classifyDocumentGroup,
+  docTypeLabel,
+  isExpired,
+  isExpiryRequired,
+  isValidDocType as isPolicyDocType,
+  normalizeDocRole,
+  validateExpiryValue,
+  type DocRole,
+  type DocumentLike,
+} from '@/lib/documentPolicy';
 
 const PAGE_SIZE = 30;
+
+type ProfileInfo = { name: string; photo: string | null; vehicle: string | null; vehicleType: string | null };
 
 // GET /api/admin/documents
 // - ?id=<uuid>            → fresh signed URL for single doc (lazy preview)
@@ -46,6 +61,9 @@ export async function GET(req: Request) {
   // ── Grouped by driver view ─────────────────────────────────────────────────
   if (view === 'drivers') {
     const roleParam    = url.searchParams.get('role')        || 'all';
+    if (!['all', 'driver', 'tecnico', 'client', 'vendedor'].includes(roleParam)) {
+      return NextResponse.json({ error: 'Rol inválido' }, { status: 400 });
+    }
     const cursorEmail  = url.searchParams.get('cursor')      || '';
     const cursorRole   = url.searchParams.get('cursorRole')  || '';
     const pageLimit    = Math.min(100, Math.max(1, parseInt(url.searchParams.get('limit') || '30', 10)));
@@ -82,37 +100,25 @@ export async function GET(req: Request) {
     const { data: docs, error } = await docsQuery;
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-    // Group by email+role — skip deprecated doc types
-    const VALID_DRIVER_PERSONAL = ['cedula_frente', 'antecedentes', 'domicilio'];
-    const VALID_VEHICLE_KEYS    = ['registro_frente', 'registro_dorso', 'cedula_verde_frente', 'cedula_verde_dorso'];
-    const VEHICLE_PFXS          = ['moto', 'auto', 'moto_carro', 'camion'];
-    const VALID_TECNICO         = ['selfie_cedula', 'cedula_frente', 'antecedentes', 'domicilio'];
-    const VALID_CLIENT          = ['selfie_cedula', 'cedula_frente'];
-
-    function isValidDocType(docType: string, role: string): boolean {
-      if (role === 'tecnico') return VALID_TECNICO.includes(docType);
-      if (role === 'client')  return VALID_CLIENT.includes(docType);
-      if (VALID_DRIVER_PERSONAL.includes(docType)) return true;
-      for (const pfx of VEHICLE_PFXS) {
-        if (docType.startsWith(pfx + '_') && VALID_VEHICLE_KEYS.includes(docType.slice(pfx.length + 1))) return true;
-      }
-      return false;
-    }
-
-    const grouped = new Map<string, { email: string; role: string; docs: unknown[] }>();
+    // Group by email+role — only doc types válidos según la política compartida.
+    const grouped = new Map<string, { email: string; role: string; docs: DocumentLike[] }>();
     for (const doc of docs || []) {
-      if (!isValidDocType(String(doc.doc_type), String(doc.role))) continue;
+      const docRole = normalizeDocRole(String(doc.role));
+      if (!docRole || !isPolicyDocType(docRole, String(doc.doc_type))) continue;
       const key = `${doc.driver_email}__${doc.role}`;
       if (!validKeys.has(key)) continue; // don't include docs that leaked from adjacent emails
-      if (!grouped.has(key)) grouped.set(key, { email: doc.driver_email, role: doc.role, docs: [] });
-      grouped.get(key)!.docs.push(doc);
+      if (!grouped.has(key)) {
+        grouped.set(key, { email: String(doc.driver_email), role: String(doc.role), docs: [] });
+      }
+      grouped.get(key)!.docs.push(doc as DocumentLike);
     }
 
     const driverEmails  = [...new Set(pagePairs.filter(p => p.drole === 'driver').map(p => p.driver_email))];
     const tecnicoEmails = [...new Set(pagePairs.filter(p => p.drole === 'tecnico').map(p => p.driver_email))];
     const clientEmails  = [...new Set(pagePairs.filter(p => p.drole === 'client').map(p => p.driver_email))];
+    const vendorEmails  = [...new Set(pagePairs.filter(p => p.drole === 'vendedor').map(p => p.driver_email))];
 
-    const profiles: Record<string, { name: string; photo: string | null; vehicle: string | null }> = {};
+    const profiles: Record<string, ProfileInfo> = {};
 
     if (driverEmails.length > 0) {
       const { data: dProfiles } = await sbAdmin()
@@ -124,7 +130,12 @@ export async function GET(req: Request) {
         const vehicle = p.transport_mode
           ? `${p.transport_mode}${p.license_plate ? ' · ' + String(p.license_plate).toUpperCase() : ''}`
           : null;
-        profiles[`${p.email}__driver`] = { name, photo: p.profile_photo || null, vehicle };
+        profiles[`${p.email}__driver`] = {
+          name,
+          photo: p.profile_photo || null,
+          vehicle,
+          vehicleType: p.transport_mode || null,
+        };
       }
     }
 
@@ -135,7 +146,7 @@ export async function GET(req: Request) {
         .in('email', tecnicoEmails);
       for (const p of tSettings || []) {
         const name = [p.first_name, p.last_name].filter(Boolean).join(' ') || p.email;
-        profiles[`${p.email}__tecnico`] = { name, photo: p.profile_photo || null, vehicle: null };
+        profiles[`${p.email}__tecnico`] = { name, photo: p.profile_photo || null, vehicle: null, vehicleType: null };
       }
     }
 
@@ -145,14 +156,43 @@ export async function GET(req: Request) {
         .select('email, display_name, photo_url')
         .in('email', clientEmails);
       for (const p of cProfiles || []) {
-        profiles[`${p.email}__client`] = { name: p.display_name || p.email, photo: p.photo_url || null, vehicle: null };
+        profiles[`${p.email}__client`] = {
+          name: p.display_name || p.email,
+          photo: p.photo_url || null,
+          vehicle: null,
+          vehicleType: null,
+        };
       }
     }
 
-    const drivers = [...grouped.values()].map(g => ({
-      ...g,
-      profile: profiles[`${g.email}__${g.role}`] || { name: g.email, photo: null, vehicle: null },
-    }));
+    if (vendorEmails.length > 0) {
+      const { data: vUsers } = await sbAdmin()
+        .from('users')
+        .select('email')
+        .eq('role', 'vendedor')
+        .in('email', vendorEmails);
+      for (const p of vUsers || []) {
+        profiles[`${p.email}__vendedor`] = {
+          name: p.email,
+          photo: null,
+          vehicle: null,
+          vehicleType: null,
+        };
+      }
+    }
+
+    const drivers = [...grouped.values()].map(g => {
+      const role = normalizeDocRole(g.role) as DocRole | null;
+      const summary = role
+        ? buildDocumentSummary(role, g.docs, { evaluateAllVehicles: role === 'driver' })
+        : null;
+      return {
+        ...g,
+        profile: profiles[`${g.email}__${g.role}`] || { name: g.email, photo: null, vehicle: null, vehicleType: null },
+        summary,
+        classification: role ? classifyDocumentGroup(role, g.docs) : 'incompletos',
+      };
+    });
 
     // Sort within the page: oldest pending doc first
     drivers.sort((a, b) => {
@@ -213,6 +253,38 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: 'Motivo demasiado largo (máx 500 caracteres)' }, { status: 400 });
   }
 
+  // Fetch the current row first: necesitamos conocer rol, tipo y vencimiento
+  // para validar la aprobación y para sincronizar la verificación.
+  const { data: current, error: currentError } = await sbAdmin()
+    .from('driver_documents')
+    .select('id, driver_email, role, doc_type, status, expires_at')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (currentError) return NextResponse.json({ error: currentError.message }, { status: 500 });
+  if (!current) return NextResponse.json({ error: 'Documento no encontrado' }, { status: 404 });
+
+  const docRole = normalizeDocRole(current.role);
+  if (!docRole || !isPolicyDocType(docRole, current.doc_type)) {
+    return NextResponse.json({ error: 'Tipo de documento inválido' }, { status: 400 });
+  }
+
+  const expiry = validateExpiryValue(expires_at);
+  if (!expiry.ok) return NextResponse.json({ error: expiry.error }, { status: 400 });
+
+  const effectiveExpiry = expiry.provided ? expiry.value : (current.expires_at ?? null);
+
+  if (status === 'approved') {
+    if (isExpiryRequired(docRole, current.doc_type)) {
+      if (!effectiveExpiry) {
+        return NextResponse.json({ error: 'Este documento requiere fecha de vencimiento para aprobarse' }, { status: 400 });
+      }
+      if (isExpired(effectiveExpiry)) {
+        return NextResponse.json({ error: 'No podés aprobar un documento vencido. Actualizá la fecha.' }, { status: 400 });
+      }
+    }
+  }
+
   const update: Record<string, unknown> = {
     status,
     reviewed_by: admin.email,
@@ -221,7 +293,7 @@ export async function PATCH(req: Request) {
   };
   if (status === 'rejected') update.rejection_reason = (rejection_reason || '').trim().slice(0, 500);
   if (status === 'approved') update.rejection_reason = null;
-  if (expires_at !== undefined) update.expires_at = expires_at || null;
+  if (expiry.provided) update.expires_at = expiry.value;
 
   // Optimistic lock: only update if status hasn't changed since the client last fetched
   let query = sbAdmin()
@@ -260,28 +332,19 @@ export async function PATCH(req: Request) {
       .catch(() => {}); // non-fatal — table may not exist yet
   }
 
-  // Notify driver/tecnico of the decision (fire-and-forget, non-blocking)
-  if (updated && (status === 'approved' || status === 'rejected')) {
+  // Notify driver/tecnico of the decision (fire-and-forget, non-blocking).
+  // Si sólo se actualiza la fecha de un documento ya aprobado, no se repite
+  // el aviso al usuario.
+  const statusChanged = current.status !== status;
+  if (updated && statusChanged && (status === 'approved' || status === 'rejected')) {
     notifyDocDecision(updated.driver_email, updated.doc_type, status, rejection_reason).catch(() => {});
   }
 
-  // Auto-sync verification state for client and vendor flows.
+  // Auto-sync verification state for every role. Los documentos aprobados
+  // (y vigentes) son la fuente de verdad de la verificación. Se espera la
+  // sincronización para que el estado quede consistente al responder.
   if (updated) {
-    const docRole = await sbAdmin()
-      .from('driver_documents')
-      .select('role')
-      .eq('id', id)
-      .single()
-      .then((r: { data: { role: string } | null }) => r.data?.role ?? null)
-      .catch(() => null);
-
-    if (docRole === 'client') {
-      autoVerifyClient(updated.driver_email).catch(() => {});
-    }
-
-    if (docRole === 'vendedor') {
-      syncVendorVerificationState(updated.driver_email).catch(() => {});
-    }
+    await syncVerificationForRole(updated.driver_email, docRole).catch(() => {});
   }
 
   return NextResponse.json({ ok: true });
@@ -289,7 +352,7 @@ export async function PATCH(req: Request) {
 
 /** Send in-app notification to driver/tecnico when their document is reviewed */
 async function notifyDocDecision(email: string, docType: string, status: 'approved' | 'rejected', reason?: string) {
-  const docLabel = docType.replace(/_/g, ' ');
+  const docLabel = docTypeLabel(docType);
   const message = status === 'approved'
     ? `Tu documento "${docLabel}" fue aprobado ✅`
     : `Tu documento "${docLabel}" fue rechazado ❌${reason ? `: ${reason}` : ''}`;
@@ -315,57 +378,5 @@ async function notifyDocDecision(email: string, docType: string, status: 'approv
     ? `<p>¡Hola! Tu documento <strong>${docLabel}</strong> fue <strong>aprobado ✅</strong>.</p><p>Ya podés continuar con el proceso de registro en Tukitask.</p>`
     : `<p>Tu documento <strong>${docLabel}</strong> fue <strong>rechazado ❌</strong>.</p>${reason ? `<p><strong>Motivo:</strong> ${reason}</p>` : ''}<p>Por favor revisá y volvé a subir el documento desde la configuración de tu cuenta.</p>`;
   await sendEmailToDriver(email, subject, message, html).catch(() => {});
-}
-
-/** When all client identity docs are approved → flip is_verified on client_profiles */
-async function autoVerifyClient(email: string) {
-  const CLIENT_REQUIRED = ['selfie_cedula', 'cedula_frente'];
-
-  const { data: docs } = await sbAdmin()
-    .from('driver_documents')
-    .select('doc_type, status')
-    .eq('driver_email', email)
-    .eq('role', 'client');
-
-  const allApproved = CLIENT_REQUIRED.every(dt =>
-    (docs || []).some((d: { doc_type: string; status: string }) => d.doc_type === dt && d.status === 'approved'),
-  );
-
-  await sbAdmin()
-    .from('client_profiles')
-    .upsert({
-      email,
-      is_verified: allApproved,
-      verified_at: allApproved ? new Date().toISOString() : null,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'email' });
-}
-
-async function syncVendorVerificationState(email: string) {
-  const VENDOR_REQUIRED = ['cedula_frente', 'ruc_documento', 'constancia_bancaria', 'registro_comercial'];
-
-  const { data: docs } = await sbAdmin()
-    .from('driver_documents')
-    .select('doc_type, status')
-    .eq('driver_email', email)
-    .eq('role', 'vendedor');
-
-  const allApproved = VENDOR_REQUIRED.every(dt =>
-    (docs || []).some((d: { doc_type: string; status: string }) => d.doc_type === dt && d.status === 'approved'),
-  );
-
-  const hasRejected = (docs || []).some((d: { status: string }) => d.status === 'rejected');
-  const status = allApproved ? 'approved' : hasRejected ? 'rejected' : 'pending';
-
-  await sbAdmin()
-    .from('users')
-    .update({
-      verification_status: status,
-      verified_at: allApproved ? new Date().toISOString() : null,
-      is_active: allApproved,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('email', email)
-    .catch(() => {});
 }
 

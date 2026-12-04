@@ -2,6 +2,16 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { Icon, type IconName } from '@/components/Icon';
+import {
+  buildDocumentSummary,
+  classifyDocumentGroup,
+  docStatusLabel,
+  isExpired,
+  isExpiryRequired,
+  type DocClassification,
+  type DocRole,
+  type DocumentSummary,
+} from '@/lib/documentPolicy';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface DocRecord {
@@ -30,14 +40,16 @@ interface DriverGroup {
   email: string;
   role: 'driver' | 'tecnico' | 'client' | 'vendedor';
   docs: DocRecord[];
-  profile: { name: string; photo: string | null; vehicle: string | null };
+  profile: { name: string; photo: string | null; vehicle: string | null; vehicleType: string | null };
+  summary?: DocumentSummary | null;
+  classification?: DocClassification;
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
-const DRIVER_REQUIRED   = 7;
-const TECNICO_REQUIRED  = 4;
-const CLIENT_REQUIRED   = 2;
-const VENDOR_REQUIRED   = 4;
+function groupSummary(g: DriverGroup): DocumentSummary {
+  return buildDocumentSummary(g.role, g.docs, { evaluateAllVehicles: g.role === 'driver' });
+}
+
 const EXPIRY_WARN_DAYS  = 30;
 
 const DOC_LABELS: Record<string, string> = {
@@ -85,17 +97,14 @@ function oldestPendingDate(docs: DocRecord[]): Date | null {
 }
 
 function exportCSV(groups: DriverGroup[]): void {
-  const headers = ['Email', 'Nombre', 'Rol', 'Vehículo', 'Total docs', 'Aprobados', 'Pendientes', 'Rechazados', 'Faltantes', 'Estado'];
+  const headers = ['Email', 'Nombre', 'Rol', 'Vehículo', 'Total docs', 'Aprobados', 'Pendientes', 'Rechazados', 'Vencidos', 'Faltantes', 'Sin vencimiento', 'Estado'];
   const rows = groups.map(g => {
-    const req      = g.role === 'driver' ? DRIVER_REQUIRED : g.role === 'client' ? CLIENT_REQUIRED : g.role === 'vendedor' ? VENDOR_REQUIRED : TECNICO_REQUIRED;
-    const approved = g.docs.filter(d => d.status === 'approved').length;
-    const pending  = g.docs.filter(d => d.status === 'pending').length;
-    const rejected = g.docs.filter(d => d.status === 'rejected').length;
-    const missing  = Math.max(0, req - g.docs.length);
+    const summary = groupSummary(g);
     return [
       `"${g.email}"`, `"${g.profile.name.replace(/"/g, '""')}"`, g.role,
       `"${(g.profile.vehicle || '').replace(/"/g, '""')}"`,
-      g.docs.length, approved, pending, rejected, missing, classifyDriver(g),
+      g.docs.length, summary.counts.approved, summary.counts.pending, summary.counts.rejected,
+      summary.counts.expired, summary.counts.missing, summary.missingExpiry.length, classifyDriver(g),
     ].join(',');
   });
   const csv  = [headers.join(','), ...rows].join('\n');
@@ -109,22 +118,16 @@ function exportCSV(groups: DriverGroup[]): void {
 }
 
 // ─── Tab classification ───────────────────────────────────────────────────────
-type DriverTab = 'listos' | 'incompletos' | 'rechazados' | 'aprobados';
+type DriverTab = 'listos' | 'incompletos' | 'rechazados' | 'aprobados' | 'vencidos';
 
 function classifyDriver(g: DriverGroup): DriverTab {
-  const required    = g.role === 'driver' ? DRIVER_REQUIRED : g.role === 'client' ? CLIENT_REQUIRED : g.role === 'vendedor' ? VENDOR_REQUIRED : TECNICO_REQUIRED;
-  const hasRejected = g.docs.some(d => d.status === 'rejected');
-  const hasPending  = g.docs.some(d => d.status === 'pending');
-  const allApproved = g.docs.length >= required && g.docs.every(d => d.status === 'approved');
-  if (allApproved)                              return 'aprobados';
-  if (hasRejected)                              return 'rechazados';
-  if (g.docs.length >= required && hasPending)  return 'listos';
-  return 'incompletos';
+  const classification = classifyDocumentGroup(g.role, g.docs);
+  return classification === 'vencidos' ? 'vencidos' : classification;
 }
 
-const TAB_COLOR: Record<DriverTab, string>  = { listos: '#2563eb', incompletos: '#d97706', rechazados: '#dc2626', aprobados: '#059669' };
-const TAB_BG:    Record<DriverTab, string>  = { listos: '#eff6ff', incompletos: '#fffbeb', rechazados: '#fff5f5', aprobados: '#f0fdf4' };
-const TAB_BORDER:Record<DriverTab, string>  = { listos: '#bfdbfe', incompletos: '#fde68a', rechazados: '#fecaca', aprobados: '#bbf7d0' };
+const TAB_COLOR: Record<DriverTab, string>  = { listos: '#2563eb', incompletos: '#d97706', rechazados: '#dc2626', aprobados: '#059669', vencidos: '#b91c1c' };
+const TAB_BG:    Record<DriverTab, string>  = { listos: '#eff6ff', incompletos: '#fffbeb', rechazados: '#fff5f5', aprobados: '#f0fdf4', vencidos: '#fef2f2' };
+const TAB_BORDER:Record<DriverTab, string>  = { listos: '#bfdbfe', incompletos: '#fde68a', rechazados: '#fecaca', aprobados: '#bbf7d0', vencidos: '#fecaca' };
 
 // ─── StatChip ─────────────────────────────────────────────────────────────────
 function StatChip({ label, value, color, icon }: { label: string; value: number; color: string; icon?: IconName }) {
@@ -142,14 +145,16 @@ function StatChip({ label, value, color, icon }: { label: string; value: number;
 // ─── DocThumb ─────────────────────────────────────────────────────────────────
 function DocThumb({
   doc,
+  role,
   signedUrl,
   token,
   onUpdate,
 }: {
   doc: DocRecord;
+  role: DocRole;
   signedUrl: string | null;
   token: string;
-  onUpdate: (id: string, status: 'approved' | 'rejected', reason?: string, prev?: string, expiresAt?: string) => Promise<{ conflict?: boolean }>;
+  onUpdate: (id: string, status: 'approved' | 'rejected', reason?: string, prev?: string, expiresAt?: string) => Promise<{ conflict?: boolean; error?: string }>;
 }) {
   const [rejReason,   setRejReason]   = useState(doc.rejection_reason || '');
   const [showReject,  setShowReject]  = useState(false);
@@ -161,29 +166,48 @@ function DocThumb({
   const [history,     setHistory]     = useState<AuditEntry[]>([]);
   const [loadingHist, setLoadingHist] = useState(false);
   const [expiryInput, setExpiryInput] = useState(() => doc.expires_at ? doc.expires_at.substring(0, 10) : '');
+  const [localExpiry, setLocalExpiry] = useState<string | null>(doc.expires_at ?? null);
   const [expiryError, setExpiryError] = useState('');
+  const [actionError, setActionError] = useState('');
 
   const prefix = vehiclePrefix(doc.doc_type);
-  const expiry = expiryStatus(doc.expires_at);
+  const expiry = expiryStatus(localExpiry);
+  const requiresExpiry = isExpiryRequired(role, doc.doc_type);
+  const effectiveExpiry = expiryInput || (localExpiry ? localExpiry.slice(0, 10) : '');
+  const savedExpiryDate = localExpiry ? localExpiry.slice(0, 10) : '';
+  const expiryChanged = Boolean(expiryInput) && expiryInput !== savedExpiryDate;
+  const canApprove = !requiresExpiry || Boolean(effectiveExpiry);
+  const derivedStatus = localStatus === 'approved' && expiry.expired ? 'expired' : localStatus;
 
   const approve = async () => {
-    if (expiryInput && new Date(expiryInput) <= new Date()) {
+    if (requiresExpiry && !effectiveExpiry) {
+      setExpiryError('La fecha de vencimiento es obligatoria');
+      return;
+    }
+    if (effectiveExpiry && isExpired(effectiveExpiry)) {
       setExpiryError('La fecha debe ser futura');
       return;
     }
     setExpiryError('');
+    setActionError('');
     setSaving(true); setConflict(false);
     const r = await onUpdate(doc.id, 'approved', undefined, localStatus, expiryInput || undefined);
     if (r.conflict) setConflict(true);
-    else { setLocalStatus('approved'); setLocalReason(null); }
+    else if (r.error) setActionError(r.error);
+    else {
+      setLocalStatus('approved');
+      setLocalReason(null);
+      if (expiryInput) setLocalExpiry(new Date(`${expiryInput}T23:59:59.999Z`).toISOString());
+    }
     setSaving(false);
   };
 
   const reject = async () => {
     if (!rejReason.trim()) return;
-    setSaving(true); setConflict(false);
+    setSaving(true); setConflict(false); setActionError('');
     const r = await onUpdate(doc.id, 'rejected', rejReason, localStatus);
     if (r.conflict) setConflict(true);
+    else if (r.error) setActionError(r.error);
     else { setLocalStatus('rejected'); setLocalReason(rejReason); setShowReject(false); }
     setSaving(false);
   };
@@ -201,8 +225,8 @@ function DocThumb({
     setShowHistory(true);
   };
 
-  const borderColor = expiry.expired && localStatus !== 'approved' ? '#fca5a5' : localStatus === 'approved' ? '#bbf7d0' : localStatus === 'rejected' ? '#fca5a5' : '#e5e7eb';
-  const bgColor     = expiry.expired && localStatus !== 'approved' ? '#fff5f5' : localStatus === 'approved' ? '#f0fdf4' : localStatus === 'rejected' ? '#fff5f5' : '#fff';
+  const borderColor = expiry.expired ? '#fca5a5' : localStatus === 'approved' ? '#bbf7d0' : localStatus === 'rejected' ? '#fca5a5' : '#e5e7eb';
+  const bgColor     = expiry.expired ? '#fff5f5' : localStatus === 'approved' ? '#f0fdf4' : localStatus === 'rejected' ? '#fff5f5' : '#fff';
 
   return (
     <div style={{ borderRadius: 12, border: `2px solid ${borderColor}`, background: bgColor, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
@@ -248,7 +272,7 @@ function DocThumb({
         <p style={{ margin: 0, fontSize: '0.72rem', fontWeight: 700, color: '#1f2937', lineHeight: 1.3 }}>{docLabel(doc.doc_type)}</p>
 
         {/* Expiry badge */}
-        {doc.expires_at && (
+        {localExpiry && (
           <span style={{
             display: 'inline-flex', alignItems: 'center', borderRadius: 6, padding: '2px 6px', fontSize: '0.62rem', fontWeight: 700, width: 'fit-content',
             background: expiry.expired ? '#fee2e2' : expiry.daysLeft !== null ? '#fef3c7' : '#f3f4f6',
@@ -257,17 +281,17 @@ function DocThumb({
             {expiry.expired ? (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <Icon name="x" size={10} />
-                Vencido {new Date(doc.expires_at).toLocaleDateString('es-PY')}
+                Vencido {new Date(localExpiry).toLocaleDateString('es-PY')}
               </span>
             ) : expiry.daysLeft !== null ? (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <Icon name="exclamation" size={10} />
-                Vence en {expiry.daysLeft}d · {new Date(doc.expires_at).toLocaleDateString('es-PY')}
+                Vence en {expiry.daysLeft}d · {new Date(localExpiry).toLocaleDateString('es-PY')}
               </span>
             ) : (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <Icon name="calendar" size={10} />
-                {new Date(doc.expires_at).toLocaleDateString('es-PY')}
+                {new Date(localExpiry).toLocaleDateString('es-PY')}
               </span>
             )}
           </span>
@@ -279,6 +303,11 @@ function DocThumb({
             Conflicto — actualiza
           </p>
         )}
+        {actionError && (
+          <p style={{ margin: 0, fontSize: '0.62rem', color: '#dc2626', fontWeight: 700 }}>
+            {actionError}
+          </p>
+        )}
         {localReason && localStatus === 'rejected' && (
           <p style={{ margin: 0, fontSize: '0.62rem', color: '#dc2626' }}>↳ {localReason}</p>
         )}
@@ -286,12 +315,21 @@ function DocThumb({
         {/* Status badge */}
         <span style={{
           display: 'inline-flex', alignItems: 'center', gap: 3, borderRadius: 99, padding: '2px 7px', fontSize: '0.65rem', fontWeight: 700, width: 'fit-content',
-          background: localStatus === 'approved' ? '#d1fae5' : localStatus === 'rejected' ? '#fee2e2' : '#fef3c7',
-          color:      localStatus === 'approved' ? '#065f46' : localStatus === 'rejected' ? '#991b1b' : '#92400e',
+          background: derivedStatus === 'approved' ? '#d1fae5' : derivedStatus === 'rejected' || derivedStatus === 'expired' ? '#fee2e2' : '#fef3c7',
+          color:      derivedStatus === 'approved' ? '#065f46' : derivedStatus === 'rejected' || derivedStatus === 'expired' ? '#991b1b' : '#92400e',
         }}>
-          <Icon name={localStatus === 'approved' ? 'check' : localStatus === 'rejected' ? 'x' : 'clock'} size={10} />
-          {localStatus === 'approved' ? 'Aprobado' : localStatus === 'rejected' ? 'Rechazado' : 'Pendiente'}
+          <Icon name={derivedStatus === 'approved' ? 'check' : derivedStatus === 'expired' || derivedStatus === 'rejected' ? 'x' : 'clock'} size={10} />
+          {docStatusLabel(derivedStatus)}
         </span>
+
+        {requiresExpiry && !localExpiry && (
+          <p style={{ margin: 0, fontSize: '0.6rem', color: '#b45309', fontWeight: 600 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <Icon name="calendar" size={10} />
+              Falta fecha de vencimiento
+            </span>
+          </p>
+        )}
 
         {/* Re-subida indicator */}
         {localStatus === 'rejected' && (
@@ -304,34 +342,48 @@ function DocThumb({
         )}
 
         {/* Actions */}
-        {!showReject && localStatus !== 'approved' && (
+        {!showReject && (
           <>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 4 }}>
-            <label style={{ fontSize: '0.6rem', color: '#6b7280', fontWeight: 600 }}>📅 Fecha venc. (opcional)</label>
+            <label style={{ fontSize: '0.6rem', color: requiresExpiry ? '#b45309' : '#6b7280', fontWeight: 600 }}>
+              📅 Fecha venc. {requiresExpiry ? '(obligatoria)' : '(opcional)'}
+            </label>
             <input
               type="date"
               value={expiryInput}
+              min={new Date().toISOString().slice(0, 10)}
               onChange={e => { setExpiryInput(e.target.value); setExpiryError(''); }}
               style={{ fontSize: '0.68rem', padding: '3px 6px', borderRadius: 6, border: `1px solid ${expiryError ? '#ef4444' : '#e5e7eb'}`, color: '#1f2937', background: '#fff', width: '100%' }}
             />
             {expiryError && <p style={{ color: '#ef4444', fontSize: '0.6rem', margin: '2px 0 0', fontWeight: 600 }}>{expiryError}</p>}
           </div>
-          <div style={{ display: 'flex', gap: 4 }}>
-            <button onClick={approve} disabled={saving} style={{ flex: 1, padding: '5px 0', borderRadius: 7, border: 'none', background: '#10b981', color: '#fff', fontSize: '0.68rem', fontWeight: 700, cursor: 'pointer', opacity: saving ? 0.6 : 1 }}>
+          {localStatus !== 'approved' ? (
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button onClick={approve} disabled={saving || !canApprove} style={{ flex: 1, padding: '5px 0', borderRadius: 7, border: 'none', background: '#10b981', color: '#fff', fontSize: '0.68rem', fontWeight: 700, cursor: canApprove ? 'pointer' : 'not-allowed', opacity: saving || !canApprove ? 0.6 : 1 }}>
+                {saving ? '…' : (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Icon name="check" size={10} />
+                    Aprobar
+                  </span>
+                )}
+              </button>
+              <button onClick={() => setShowReject(true)} disabled={saving} style={{ flex: 1, padding: '5px 0', borderRadius: 7, border: 'none', background: '#fee2e2', color: '#dc2626', fontSize: '0.68rem', fontWeight: 700, cursor: 'pointer' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Icon name="x" size={10} />
+                  Rechazar
+                </span>
+              </button>
+            </div>
+          ) : expiryChanged ? (
+            <button onClick={approve} disabled={saving || !canApprove} style={{ padding: '5px 0', borderRadius: 7, border: 'none', background: '#10b981', color: '#fff', fontSize: '0.68rem', fontWeight: 700, cursor: canApprove ? 'pointer' : 'not-allowed', opacity: saving || !canApprove ? 0.6 : 1 }}>
               {saving ? '…' : (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Icon name="check" size={10} />
-                  Aprobar
+                  <Icon name="calendar" size={10} />
+                  Guardar fecha
                 </span>
               )}
             </button>
-            <button onClick={() => setShowReject(true)} disabled={saving} style={{ flex: 1, padding: '5px 0', borderRadius: 7, border: 'none', background: '#fee2e2', color: '#dc2626', fontSize: '0.68rem', fontWeight: 700, cursor: 'pointer' }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Icon name="x" size={10} />
-                Rechazar
-              </span>
-            </button>
-          </div>
+          ) : null}
           </>
         )}
         {!showReject && localStatus === 'approved' && (
@@ -399,23 +451,27 @@ function DriverCard({
 }: {
   group: DriverGroup;
   token: string;
-  onDocUpdate: (id: string, status: 'approved' | 'rejected', reason?: string, prev?: string, expiresAt?: string) => Promise<{ conflict?: boolean }>;
+  onDocUpdate: (id: string, status: 'approved' | 'rejected', reason?: string, prev?: string, expiresAt?: string) => Promise<{ conflict?: boolean; error?: string }>;
 }) {
   const [open,        setOpen]       = useState(false);
   const [signedUrls,  setSignedUrls] = useState<Record<string, string>>({});
   const [loadingUrls, setLoadingUrls] = useState(false);
   const [bulkLoading, setBulkLoading] = useState(false);
+  const [bulkNotice,  setBulkNotice]  = useState('');
   const [localDocs,   setLocalDocs]  = useState<DocRecord[]>(group.docs);
 
-  const required     = group.role === 'driver' ? DRIVER_REQUIRED : group.role === 'client' ? CLIENT_REQUIRED : group.role === 'vendedor' ? VENDOR_REQUIRED : TECNICO_REQUIRED;
-  const approved     = localDocs.filter(d => d.status === 'approved').length;
-  const pending      = localDocs.filter(d => d.status === 'pending').length;
-  const rejected     = localDocs.filter(d => d.status === 'rejected').length;
-  const missing      = Math.max(0, required - localDocs.length);
-  const expiredCount = localDocs.filter(d => expiryStatus(d.expires_at).expired).length;
-  const soonCount    = localDocs.filter(d => { const e = expiryStatus(d.expires_at); return !e.expired && e.daysLeft !== null; }).length;
+  const summary      = buildDocumentSummary(group.role, localDocs, { evaluateAllVehicles: group.role === 'driver' });
+  const required     = summary.items.length;
+  const approved     = summary.counts.approved;
+  const pending      = summary.counts.pending;
+  const rejected     = summary.counts.rejected;
+  const missing      = summary.counts.missing;
+  const expiredCount = summary.counts.expired;
+  const soonCount    = summary.counts.expiringSoon;
+  const missingExpiryCount = summary.missingExpiry.length;
+  const missingItems = summary.items.filter(d => d.status === 'missing');
   const oldest       = oldestPendingDate(localDocs);
-  const tabClass     = classifyDriver({ ...group, docs: localDocs });
+  const tabClass: DriverTab = classifyDocumentGroup(group.role, localDocs);
   const tabColor     = TAB_COLOR[tabClass];
 
   // Batch-load signed URLs when card first opens
@@ -440,17 +496,40 @@ function DriverCard({
 
   const handleDocUpdate = async (id: string, status: 'approved' | 'rejected', reason?: string, prev?: string, expiresAt?: string) => {
     const result = await onDocUpdate(id, status, reason, prev, expiresAt);
-    if (!result.conflict) {
-      setLocalDocs(p => p.map(d => d.id === id ? { ...d, status, rejection_reason: reason ?? null, ...(expiresAt !== undefined ? { expires_at: expiresAt || null } : {}) } : d));
+    if (!result.conflict && !result.error) {
+      const normalizedExpiry = expiresAt
+        ? (/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)
+            ? new Date(`${expiresAt}T23:59:59.999Z`).toISOString()
+            : expiresAt)
+        : null;
+      setLocalDocs(p => p.map(d => d.id === id ? { ...d, status, rejection_reason: reason ?? null, ...(expiresAt !== undefined ? { expires_at: normalizedExpiry } : {}) } : d));
     }
     return result;
   };
 
   const handleBulkApprove = async () => {
     setBulkLoading(true);
+    setBulkNotice('');
     const pendingDocs = localDocs.filter(d => d.status === 'pending');
-    await Promise.all(pendingDocs.map(d => onDocUpdate(d.id, 'approved', undefined, d.status)));
-    setLocalDocs(p => p.map(d => d.status === 'pending' ? { ...d, status: 'approved', rejection_reason: null } : d));
+    const approvable = pendingDocs.filter(d =>
+      !isExpiryRequired(group.role, d.doc_type) || (d.expires_at && !isExpired(d.expires_at))
+    );
+    const blocked = pendingDocs.length - approvable.length;
+
+    const results = await Promise.all(approvable.map(d => handleDocUpdate(d.id, 'approved', undefined, d.status)));
+    const failed = results.filter(r => r.error).length;
+    const conflicts = results.filter(r => r.conflict).length;
+    const notices: string[] = [];
+    if (blocked > 0) {
+      notices.push(`${blocked} documento${blocked > 1 ? 's' : ''} necesitan una fecha de vencimiento válida antes de aprobarse.`);
+    }
+    if (conflicts > 0) {
+      notices.push(`${conflicts} documento${conflicts > 1 ? 's fueron modificados' : ' fue modificado'} por otro admin. Actualizá la lista.`);
+    }
+    if (failed > 0) {
+      notices.push(`${failed} documento${failed > 1 ? 's' : ''} no se pudieron aprobar. Reintentá.`);
+    }
+    if (notices.length > 0) setBulkNotice(notices.join(' '));
     setBulkLoading(false);
   };
 
@@ -495,13 +574,13 @@ function DriverCard({
           {oldest && (
             <p style={{ margin: '2px 0 0', fontSize: '0.68rem', color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <Icon name="clock" size={10} />
-              Esperando revision hace {Math.floor((Date.now() - oldest.getTime()) / 86400000)}d
+              Esperando revision desde {oldest.toLocaleDateString('es-PY')}
             </p>
           )}
           {/* Chips */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
             <span style={{ fontSize: '0.68rem', background: '#f3f4f6', color: '#374151', borderRadius: 6, padding: '2px 6px', fontWeight: 700 }}>
-              {localDocs.length}/{required}
+              {approved}/{required} aprobados
             </span>
             {approved > 0 && (
               <span style={{ fontSize: '0.68rem', background: '#d1fae5', color: '#065f46', borderRadius: 6, padding: '2px 6px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -539,7 +618,26 @@ function DriverCard({
                 {soonCount} vence pronto
               </span>
             )}
+            {missingExpiryCount > 0 && (
+              <span style={{ fontSize: '0.68rem', background: '#fef3c7', color: '#92400e', borderRadius: 6, padding: '2px 6px', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Icon name="calendar" size={10} />
+                {missingExpiryCount} sin vencimiento
+              </span>
+            )}
           </div>
+          {group.role === 'driver' && summary.vehicles.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
+              {summary.vehicles.map(v => (
+                <span key={v.type} style={{
+                  fontSize: '0.63rem', borderRadius: 99, padding: '1px 7px', fontWeight: 700,
+                  background: v.operational ? '#d1fae5' : v.hasRejected || v.hasExpired ? '#fee2e2' : '#f3f4f6',
+                  color: v.operational ? '#065f46' : v.hasRejected || v.hasExpired ? '#991b1b' : '#6b7280',
+                }}>
+                  {v.label} {v.operational ? '✓' : `${v.counts.approved}/${v.items.length}`}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         <span style={{ color: '#9ca3af', fontSize: '1.1rem', flexShrink: 0 }}>{open ? '▲' : '▼'}</span>
       </button>
@@ -556,14 +654,34 @@ function DriverCard({
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(148px, 1fr))', gap: 12 }}>
             {localDocs.map(doc => (
               <DocThumb
-                key={doc.id}
+                key={`${doc.id}:${doc.status}:${doc.expires_at ?? ''}`}
                 doc={doc}
+                role={group.role}
                 signedUrl={signedUrls[doc.id] ?? null}
                 token={token}
                 onUpdate={handleDocUpdate}
               />
             ))}
           </div>
+          {missingItems.length > 0 && (
+            <div style={{ marginTop: 14, padding: '10px 12px', borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a' }}>
+              <p style={{ margin: 0, fontSize: '0.75rem', fontWeight: 800, color: '#92400e' }}>
+                Faltan {missingItems.length} documento{missingItems.length > 1 ? 's' : ''} requerido{missingItems.length > 1 ? 's' : ''}
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }}>
+                {missingItems.map(item => (
+                  <span key={item.key} style={{ fontSize: '0.68rem', background: '#fff', border: '1px solid #fde68a', borderRadius: 6, padding: '2px 7px', color: '#92400e', fontWeight: 600 }}>
+                    {item.label}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          {bulkNotice && (
+            <p style={{ margin: '10px 0 0', fontSize: '0.74rem', color: '#b45309', fontWeight: 700 }}>
+              {bulkNotice}
+            </p>
+          )}
           {pending > 0 && (
             <button
               onClick={handleBulkApprove}
@@ -578,7 +696,7 @@ function DriverCard({
               )}
             </button>
           )}
-          {pending === 0 && rejected === 0 && missing === 0 && expiredCount === 0 && (
+          {pending === 0 && rejected === 0 && missing === 0 && expiredCount === 0 && missingExpiryCount === 0 && (
             <p style={{ textAlign: 'center', color: '#059669', fontWeight: 700, fontSize: '0.85rem', margin: '12px 0 0', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <Icon name="trophy" size={14} />
               Todos los documentos verificados — conductor habilitado
@@ -657,14 +775,18 @@ export default function DocListView({ pageTitle, pageDescription }: DocListViewP
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, roleFilter]);
 
-  const handleDocUpdate = async (id: string, status: 'approved' | 'rejected', reason?: string, prev?: string, expiresAt?: string): Promise<{ conflict?: boolean }> => {
-    if (!token) return {};
+  const handleDocUpdate = async (id: string, status: 'approved' | 'rejected', reason?: string, prev?: string, expiresAt?: string): Promise<{ conflict?: boolean; error?: string }> => {
+    if (!token) return { error: 'Sesión no disponible' };
     const res = await fetch('/api/admin/documents', {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, status, rejection_reason: reason, previous_status: prev, ...(expiresAt !== undefined ? { expires_at: expiresAt || null } : {}) }),
     });
     if (res.status === 409) return { conflict: true };
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      return { error: json.error || 'No se pudo actualizar el documento' };
+    }
     return {};
   };
 
@@ -681,7 +803,7 @@ export default function DocListView({ pageTitle, pageDescription }: DocListViewP
   });
 
   // Classify
-  const byTab: Record<DriverTab, DriverGroup[]> = { listos: [], incompletos: [], rechazados: [], aprobados: [] };
+  const byTab: Record<DriverTab, DriverGroup[]> = { listos: [], incompletos: [], rechazados: [], aprobados: [], vencidos: [] };
   for (const g of filtered) byTab[classifyDriver(g)].push(g);
 
   // Sort by oldest pending doc first
@@ -698,14 +820,15 @@ export default function DocListView({ pageTitle, pageDescription }: DocListViewP
   const displayed = sortByOldest(activeTab === 'todos' ? filtered : byTab[activeTab]);
 
   // ── Stats (computed from ALL groups, no filter) ──
-  const byTabAll: Record<DriverTab, DriverGroup[]> = { listos: [], incompletos: [], rechazados: [], aprobados: [] };
+  const byTabAll: Record<DriverTab, DriverGroup[]> = { listos: [], incompletos: [], rechazados: [], aprobados: [], vencidos: [] };
   for (const g of groups) byTabAll[classifyDriver(g)].push(g);
-  const statsExpired = groups.filter(g => g.docs.some(d => expiryStatus(d.expires_at).expired)).length;
-  const statsSoon    = groups.filter(g => !g.docs.some(d => expiryStatus(d.expires_at).expired) && g.docs.some(d => expiryStatus(d.expires_at).daysLeft !== null)).length;
+  const statsExpired = groups.filter(g => groupSummary(g).hasExpired).length;
+  const statsSoon    = groups.filter(g => groupSummary(g).counts.expiringSoon > 0).length;
 
   const tabs: { key: DriverTab | 'todos'; label: string; count: number; color: string; icon: IconName }[] = [
     { key: 'listos',      label: 'Listos para revisar', count: byTab.listos.length,      color: '#2563eb', icon: 'clock' },
     { key: 'rechazados',  label: 'Con rechazados',      count: byTab.rechazados.length,  color: '#dc2626', icon: 'x' },
+    { key: 'vencidos',    label: 'Con vencidos',        count: byTab.vencidos.length,    color: '#b91c1c', icon: 'calendar' },
     { key: 'incompletos', label: 'Incompletos',          count: byTab.incompletos.length, color: '#d97706', icon: 'exclamation' },
     { key: 'aprobados',   label: 'Aprobados',            count: byTab.aprobados.length,   color: '#059669', icon: 'check' },
     { key: 'todos',       label: 'Todos',                count: filtered.length,          color: '#6b7280', icon: 'clipboard' },
@@ -761,6 +884,7 @@ export default function DocListView({ pageTitle, pageDescription }: DocListViewP
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: '12px 16px', borderRadius: 14, background: '#f8fafc', border: '1px solid #e2e8f0', marginBottom: 16 }}>
           <StatChip value={byTabAll.listos.length}      label="listos para revisar" color="#2563eb" />
           <StatChip value={byTabAll.rechazados.length}  label="con rechazados"       color="#dc2626" />
+          <StatChip value={byTabAll.vencidos.length}    label="con vencidos"         color="#b91c1c" />
           <StatChip value={byTabAll.incompletos.length} label="incompletos"           color="#d97706" />
           <StatChip value={byTabAll.aprobados.length}   label="aprobados"             color="#059669" />
           {statsExpired > 0 && <StatChip value={statsExpired} label="con docs vencidos"    color="#ef4444" icon="x" />}
@@ -862,6 +986,7 @@ export default function DocListView({ pageTitle, pageDescription }: DocListViewP
           </div>
           <p className="font-medium text-gray-500">
             {activeTab === 'aprobados' ? 'Ningún conductor completamente aprobado aún'
+              : activeTab === 'vencidos' ? 'No hay conductores con documentos vencidos'
               : activeTab === 'listos' ? 'No hay conductores listos para revisar'
               : (q || dateFrom || dateTo) ? 'Sin resultados para los filtros aplicados'
               : 'Sin conductores en esta categoría'}

@@ -10,33 +10,63 @@ import { useWorkerContext } from '../context';
 import DriverScreenLayout from '../components/DriverScreenLayout';
 import { Icon } from '@/components/Icon';
 import AccountSections from '@/components/AccountSections';
+import { uploadDocumentFile } from '@/lib/uploadDocument';
+import {
+  docStatusLabel,
+  isExpired,
+  PERSONAL_DOCS as POLICY_PERSONAL_DOCS,
+  VEHICLE_DOCS as POLICY_VEHICLE_DOCS,
+  VEHICLE_TYPES as POLICY_VEHICLE_TYPES,
+} from '@/lib/documentPolicy';
 
-const VEHICLE_TYPES = [
-  { value: 'moto',       label: 'Moto',       icon: 'bolt', color: '#f59e0b' },
-  { value: 'auto',       label: 'Auto',       icon: 'car', color: '#3b82f6' },
-  { value: 'moto_carro', label: 'Moto carro', icon: 'truck', color: '#8b5cf6' },
-  { value: 'camion',     label: 'Camion',     icon: 'truck', color: '#ef4444' },
-];
+const VEHICLE_UI: Record<string, { icon: React.ComponentProps<typeof Icon>['name']; color: string }> = {
+  moto:       { icon: 'bolt',  color: '#f59e0b' },
+  auto:       { icon: 'car',   color: '#3b82f6' },
+  moto_carro: { icon: 'truck', color: '#8b5cf6' },
+  camion:     { icon: 'truck', color: '#ef4444' },
+};
+
+const VEHICLE_TYPES = POLICY_VEHICLE_TYPES.map(vehicle => ({
+  value: vehicle.value,
+  label: vehicle.label,
+  icon: VEHICLE_UI[vehicle.value]?.icon ?? 'car',
+  color: VEHICLE_UI[vehicle.value]?.color ?? '#6b7280',
+}));
 
 const NAV_APPS = [
   { value: 'google_maps', label: 'Google Maps', logo: 'map' },
   { value: 'waze',        label: 'Waze',        logo: 'map-pin' },
 ];
 
-type DocEntry = { key: string; label: string; icon: React.ComponentProps<typeof Icon>['name']; hint?: string; requiresExpiry?: boolean };
+type DocEntry = { key: string; label: string; icon: React.ComponentProps<typeof Icon>['name']; hint?: string; requiresExpiry: boolean };
 
-const PERSONAL_DOCS: DocEntry[] = [
-  { key: 'cedula_frente', label: 'Cedula — frente',          icon: 'document', requiresExpiry: true },
-  { key: 'antecedentes',  label: 'Antecedentes policiales',  icon: 'clipboard', hint: 'Vigente', requiresExpiry: true },
-  { key: 'domicilio',     label: 'Comprobante de domicilio', icon: 'home', hint: 'ANDE, agua o internet' },
-];
+const PERSONAL_DOC_META: Record<string, { icon: DocEntry['icon']; hint?: string }> = {
+  cedula_frente: { icon: 'document' },
+  antecedentes:  { icon: 'clipboard', hint: 'Vigente' },
+  domicilio:     { icon: 'home', hint: 'ANDE, agua o internet' },
+};
 
-const VEHICLE_DOCS: DocEntry[] = [
-  { key: 'registro_frente',     label: 'Registro de conducir — frente', icon: 'car', requiresExpiry: true },
-  { key: 'registro_dorso',      label: 'Registro de conducir — dorso',  icon: 'car', requiresExpiry: true },
-  { key: 'cedula_verde_frente', label: 'Cedula Verde — frente',         icon: 'document' },
-  { key: 'cedula_verde_dorso',  label: 'Cedula Verde — dorso',          icon: 'document' },
-];
+const VEHICLE_DOC_META: Record<string, { icon: DocEntry['icon'] }> = {
+  registro_frente:     { icon: 'car' },
+  registro_dorso:      { icon: 'car' },
+  cedula_verde_frente: { icon: 'document' },
+  cedula_verde_dorso:  { icon: 'document' },
+};
+
+const PERSONAL_DOCS: DocEntry[] = POLICY_PERSONAL_DOCS.map(def => ({
+  key: def.key,
+  label: def.label,
+  requiresExpiry: def.requiresExpiry,
+  icon: PERSONAL_DOC_META[def.key]?.icon ?? 'document',
+  hint: PERSONAL_DOC_META[def.key]?.hint,
+}));
+
+const VEHICLE_DOCS: DocEntry[] = POLICY_VEHICLE_DOCS.map(def => ({
+  key: def.key,
+  label: def.label,
+  requiresExpiry: def.requiresExpiry,
+  icon: VEHICLE_DOC_META[def.key]?.icon ?? 'document',
+}));
 
 export default function DriverSettingsPage() {
   const { setProfilePhoto: setCtxPhoto } = useWorkerContext();
@@ -148,17 +178,22 @@ export default function DriverSettingsPage() {
       .catch(() => {});
   }, [email]);
 
-  const expiryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const expiryTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  useEffect(() => () => {
+    for (const timer of Object.values(expiryTimers.current)) clearTimeout(timer);
+  }, []);
+
   function updateExpiry(docType: string, expiresAt: string) {
     if (!email) return;
     setDocExpiries(prev => ({ ...prev, [docType]: expiresAt }));
-    if (expiryTimer.current) clearTimeout(expiryTimer.current);
-    expiryTimer.current = setTimeout(async () => {
+    const previous = expiryTimers.current[docType];
+    if (previous) clearTimeout(previous);
+    expiryTimers.current[docType] = setTimeout(async () => {
       try {
         const res = await authFetch('/api/upload-driver-doc', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, doc_type: docType, expires_at: expiresAt || null }),
+          body: JSON.stringify({ email, doc_type: docType, expires_at: expiresAt || null, role: 'driver' }),
         });
         const json = await res.json();
         // If date change reset doc to pending, update local state
@@ -172,22 +207,23 @@ export default function DriverSettingsPage() {
   async function uploadDoc(docType: string, file: File) {
     if (!email || !file) return;
     setDocUploading(prev => ({ ...prev, [docType]: true }));
+    setMessage('');
     try {
-      const arrayBuffer = await file.arrayBuffer();
-      const bytes = new Uint8Array(arrayBuffer);
-      let binary = '';
-      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-      const base64 = btoa(binary);
-      const res = await authFetch('/api/upload-driver-doc', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, doc_type: docType, base64, mimeType: file.type, role: 'driver' }),
+      const savedExpiry = docExpiries[docType] || docStatus[docType]?.expires_at?.slice(0, 10) || null;
+      const expiresAt = savedExpiry && !isExpired(savedExpiry) ? savedExpiry : null;
+      const result = await uploadDocumentFile({
+        file,
+        docType,
+        role: 'driver',
+        expiresAt,
       });
-      const json = await res.json();
-      if (json.error) {
-        setMessage(json.error);
+      if (result.error) {
+        setMessage(result.error);
       } else {
-        setDocStatus(prev => ({ ...prev, [docType]: { status: 'pending' } }));
+        setDocStatus(prev => ({
+          ...prev,
+          [docType]: { status: 'pending', expires_at: result.expiresAt || expiresAt || undefined },
+        }));
         setMessage('Documento subido — en revisión.');
       }
     } catch {
@@ -409,11 +445,15 @@ export default function DriverSettingsPage() {
               ...PERSONAL_DOCS.map(d => ({ ...d, docKey: d.key, section: 'personal' as const })),
               ...VEHICLE_DOCS.map(d => ({ ...d, docKey: `${vehicleType}_${d.key}`, section: 'vehicle' as const })),
             ];
-            const approvedCount = allDocs.filter(d => docStatus[d.docKey]?.status === 'approved').length;
+            const approvedCount = allDocs.filter(d => {
+              const ds = docStatus[d.docKey];
+              const ex = docExpiries[d.docKey] || ds?.expires_at;
+              return ds?.status === 'approved' && !isExpired(ex);
+            }).length;
             const hasRejected = allDocs.some(d => docStatus[d.docKey]?.status === 'rejected');
             const hasExpired = allDocs.some(d => {
               const ds = docStatus[d.docKey]; const ex = docExpiries[d.docKey] || ds?.expires_at;
-              return ds?.status === 'approved' && ex && new Date(ex).getTime() <= Date.now();
+              return ds?.status === 'approved' && isExpired(ex);
             });
             const bgColor = hasRejected || hasExpired ? 'var(--alert-error-bg)' : approvedCount === allDocs.length ? 'var(--stat-success-bg)' : 'var(--alert-warning-bg)';
             const borderColor = hasRejected || hasExpired ? 'var(--alert-error-border)' : approvedCount === allDocs.length ? 'var(--stat-success-border)' : 'var(--alert-warning-border)';
@@ -454,9 +494,11 @@ export default function DriverSettingsPage() {
                     {PERSONAL_DOCS.map(doc => {
                       const ds = docStatus[doc.key];
                       const isUploading = docUploading[doc.key];
-                      const _expAt = docExpiries[doc.key] || ds?.expires_at;
-                      const isLocked = ds?.status === 'approved' && !(_expAt && new Date(_expAt).getTime() <= Date.now());
-                      const needsExpiry = doc.requiresExpiry && !docExpiries[doc.key];
+                      const expAt = docExpiries[doc.key] || ds?.expires_at;
+                      const expired = ds?.status === 'approved' && isExpired(expAt);
+                      const isLocked = ds?.status === 'approved' && !expired && (!doc.requiresExpiry || Boolean(expAt));
+                      const needsExpiry = doc.requiresExpiry && !docExpiries[doc.key] && !expAt;
+                      const displayStatus = expired ? 'expired' : (ds?.status ?? 'missing');
                       return (
                         <div key={doc.key}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', background: 'var(--doc-card-bg)', borderRadius: 12, border: '1px solid var(--doc-card-border)' }}>
@@ -469,9 +511,12 @@ export default function DriverSettingsPage() {
                               {ds?.rejection_reason && <p style={{ margin: 0, fontSize: '0.7rem', color: '#dc2626' }}>↳ {ds.rejection_reason}</p>}
                             </div>
                             {ds && (
-                              <span style={{ flexShrink: 0, borderRadius: 99, padding: '2px 8px', fontSize: '0.68rem', fontWeight: 700, background: ds.status === 'approved' ? '#d1fae5' : ds.status === 'rejected' ? '#fee2e2' : '#fef3c7', color: ds.status === 'approved' ? '#065f46' : ds.status === 'rejected' ? '#991b1b' : '#92400e', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                <Icon name={ds.status === 'approved' ? 'check' : ds.status === 'rejected' ? 'x' : 'clock'} size={10} />
-                                {ds.status === 'approved' ? 'Verificado' : ds.status === 'rejected' ? 'Rechazado' : 'Pendiente'}
+                              <span style={{ flexShrink: 0, borderRadius: 99, padding: '2px 8px', fontSize: '0.68rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4,
+                                background: displayStatus === 'approved' ? '#d1fae5' : displayStatus === 'expired' || displayStatus === 'rejected' ? '#fee2e2' : displayStatus === 'pending' ? '#fef3c7' : '#f3f4f6',
+                                color: displayStatus === 'approved' ? '#065f46' : displayStatus === 'expired' || displayStatus === 'rejected' ? '#991b1b' : displayStatus === 'pending' ? '#92400e' : '#6b7280',
+                              }}>
+                                <Icon name={displayStatus === 'approved' ? 'check' : displayStatus === 'expired' || displayStatus === 'rejected' ? 'x' : displayStatus === 'pending' ? 'clock' : 'document'} size={10} />
+                                {docStatusLabel(displayStatus as Parameters<typeof docStatusLabel>[0])}
                               </span>
                             )}
                             {isUploading ? (
@@ -499,7 +544,7 @@ export default function DriverSettingsPage() {
                               {isLocked ? (
                                 <span style={{ fontSize: '0.78rem', color: 'var(--text-primary)', fontWeight: 600 }}>{docExpiries[doc.key] ? new Date(docExpiries[doc.key]).toLocaleDateString('es-PY') : '—'}</span>
                               ) : (
-                                <input type="date" value={docExpiries[doc.key] || ''} onChange={e => updateExpiry(doc.key, e.target.value)} style={{ fontSize: '0.78rem', padding: '3px 8px', borderRadius: 8, border: '1.5px solid var(--doc-date-border)', background: 'var(--doc-date-bg)', color: 'var(--doc-date-text)' }} />
+                                <input type="date" min={new Date().toISOString().slice(0, 10)} value={docExpiries[doc.key] || ''} onChange={e => updateExpiry(doc.key, e.target.value)} style={{ fontSize: '0.78rem', padding: '3px 8px', borderRadius: 8, border: '1.5px solid var(--doc-date-border)', background: 'var(--doc-date-bg)', color: 'var(--doc-date-text)' }} />
                               )}
                             </div>
                           )}
@@ -513,9 +558,11 @@ export default function DriverSettingsPage() {
                       const docKey = `${vehicleType}_${doc.key}`;
                       const ds = docStatus[docKey];
                       const isUploading = docUploading[docKey];
-                      const _expAt = docExpiries[docKey] || ds?.expires_at;
-                      const isLocked = ds?.status === 'approved' && !(_expAt && new Date(_expAt).getTime() <= Date.now());
-                      const needsExpiry = doc.requiresExpiry && !docExpiries[docKey];
+                      const expAt = docExpiries[docKey] || ds?.expires_at;
+                      const expired = ds?.status === 'approved' && isExpired(expAt);
+                      const isLocked = ds?.status === 'approved' && !expired && (!doc.requiresExpiry || Boolean(expAt));
+                      const needsExpiry = doc.requiresExpiry && !docExpiries[docKey] && !expAt;
+                      const displayStatus = expired ? 'expired' : (ds?.status ?? 'missing');
                       return (
                         <div key={docKey}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', background: 'var(--doc-card-bg)', borderRadius: 12, border: '1px solid var(--doc-card-border)' }}>
@@ -528,9 +575,12 @@ export default function DriverSettingsPage() {
                               {ds?.rejection_reason && <p style={{ margin: 0, fontSize: '0.7rem', color: '#dc2626' }}>↳ {ds.rejection_reason}</p>}
                             </div>
                             {ds && (
-                              <span style={{ flexShrink: 0, borderRadius: 99, padding: '2px 8px', fontSize: '0.68rem', fontWeight: 700, background: ds.status === 'approved' ? '#d1fae5' : ds.status === 'rejected' ? '#fee2e2' : '#fef3c7', color: ds.status === 'approved' ? '#065f46' : ds.status === 'rejected' ? '#991b1b' : '#92400e', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                <Icon name={ds.status === 'approved' ? 'check' : ds.status === 'rejected' ? 'x' : 'clock'} size={10} />
-                                {ds.status === 'approved' ? 'Verificado' : ds.status === 'rejected' ? 'Rechazado' : 'Pendiente'}
+                              <span style={{ flexShrink: 0, borderRadius: 99, padding: '2px 8px', fontSize: '0.68rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4,
+                                background: displayStatus === 'approved' ? '#d1fae5' : displayStatus === 'expired' || displayStatus === 'rejected' ? '#fee2e2' : displayStatus === 'pending' ? '#fef3c7' : '#f3f4f6',
+                                color: displayStatus === 'approved' ? '#065f46' : displayStatus === 'expired' || displayStatus === 'rejected' ? '#991b1b' : displayStatus === 'pending' ? '#92400e' : '#6b7280',
+                              }}>
+                                <Icon name={displayStatus === 'approved' ? 'check' : displayStatus === 'expired' || displayStatus === 'rejected' ? 'x' : displayStatus === 'pending' ? 'clock' : 'document'} size={10} />
+                                {docStatusLabel(displayStatus as Parameters<typeof docStatusLabel>[0])}
                               </span>
                             )}
                             {isUploading ? (
@@ -558,7 +608,7 @@ export default function DriverSettingsPage() {
                               {isLocked ? (
                                 <span style={{ fontSize: '0.78rem', color: 'var(--text-primary)', fontWeight: 600 }}>{docExpiries[docKey] ? new Date(docExpiries[docKey]).toLocaleDateString('es-PY') : '—'}</span>
                               ) : (
-                                <input type="date" value={docExpiries[docKey] || ''} onChange={e => updateExpiry(docKey, e.target.value)} style={{ fontSize: '0.78rem', padding: '3px 8px', borderRadius: 8, border: '1.5px solid var(--doc-date-border)', background: 'var(--doc-date-bg)', color: 'var(--doc-date-text)' }} />
+                                <input type="date" min={new Date().toISOString().slice(0, 10)} value={docExpiries[docKey] || ''} onChange={e => updateExpiry(docKey, e.target.value)} style={{ fontSize: '0.78rem', padding: '3px 8px', borderRadius: 8, border: '1.5px solid var(--doc-date-border)', background: 'var(--doc-date-bg)', color: 'var(--doc-date-text)' }} />
                               )}
                             </div>
                           )}

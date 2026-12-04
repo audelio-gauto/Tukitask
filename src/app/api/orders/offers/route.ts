@@ -4,6 +4,7 @@ import { supabaseServer } from '@/lib/supabaseServer';
 import { getAuthUser, unauthorized, forbidden } from '@/lib/apiAuth';
 import { allowRequest } from '@/lib/rateLimit';
 import { computeMatchScore } from '@/lib/matchScore';
+import { buildDocumentSummary, type DocumentLike } from '@/lib/documentPolicy';
 
 // GET — requiere token (datos privados de negociación)
 export async function GET(req: Request) {
@@ -256,19 +257,14 @@ export async function POST(req: Request) {
         .eq('email', driverEmail)
         .maybeSingle();
 
-      // Verificar docs aprobados para este tipo de vehículo
-      const PERSONAL_KEYS = ['cedula_frente', 'antecedentes', 'domicilio'];
-      const VEH_DOC_KEYS  = ['registro_frente', 'registro_dorso', 'cedula_verde_frente', 'cedula_verde_dorso'];
-      const neededDocs = [...PERSONAL_KEYS, ...VEH_DOC_KEYS.map(k => `${orderVt}_${k}`)];
+      // Verificar docs aprobados y vigentes para este tipo de vehículo
       const { data: docs } = await supabaseServer
         .from('driver_documents')
-        .select('doc_type, status')
+        .select('doc_type, status, expires_at')
         .eq('driver_email', driverEmail)
-        .in('doc_type', neededDocs);
-      const docMap: Record<string, string> = {};
-      for (const d of (docs || [])) docMap[d.doc_type] = d.status;
-      const allApproved = neededDocs.every(k => docMap[k] === 'approved');
-      if (!allApproved) {
+        .eq('role', 'driver');
+      const docSummary = buildDocumentSummary('driver', (docs || []) as DocumentLike[], { vehicleType: orderVt });
+      if (!docSummary.operational) {
         return NextResponse.json({ error: 'No tenés documentos aprobados para este tipo de vehículo' }, { status: 403 });
       }
 

@@ -5,6 +5,7 @@ import { cacheDel } from '@/lib/cache';
 import { emitNotification, emitNotificationBulk } from '@/lib/notificationEmitter';
 import { allowRequest } from '@/lib/rateLimit';
 import { FINISH_TOLERANCE_M, FINISH_REQUEST_TIMEOUT_MS, roadKm } from '@/lib/tripFinish';
+import { buildDocumentSummary, type DocumentLike } from '@/lib/documentPolicy';
 
 // Saldo mínimo para poder ver pedidos disponibles.
 // 0 = solo bloquear si saldo negativo. Sube este valor para exigir depósito previo.
@@ -130,23 +131,20 @@ export async function GET(req: Request) {
     if (dProf?.accepting_orders === false) return NextResponse.json([]);
     const sf = (dProf?.service_filters as Record<string, boolean> | null) ?? {};
 
-    // Compute which vehicle types the driver has fully approved docs for
-    const PERSONAL_KEYS = ['cedula_frente', 'antecedentes', 'domicilio'];
-    const VEH_DOC_KEYS  = ['registro_frente', 'registro_dorso', 'cedula_verde_frente', 'cedula_verde_dorso'];
-    const ALL_VTS = ['moto', 'auto', 'moto_carro', 'camion'];
-    const allNeeded = [...PERSONAL_KEYS, ...ALL_VTS.flatMap(vt => VEH_DOC_KEYS.map(k => `${vt}_${k}`))];
+    // Compute which vehicle types the driver has fully approved docs for.
+    // Se usa la política compartida para exigir documentos vigentes, no sólo
+    // que alguna vez hayan sido aprobados.
     const { data: driverDocs } = await db
       .from('driver_documents')
-      .select('doc_type, status')
+      .select('doc_type, status, expires_at')
       .eq('driver_email', user.email)
-      .in('doc_type', allNeeded);
-    const docMap: Record<string, string> = {};
-    for (const d of (driverDocs || [])) docMap[d.doc_type] = d.status;
-    const approvedVts = new Set<string>();
-    for (const vt of ALL_VTS) {
-      const needed = [...PERSONAL_KEYS, ...VEH_DOC_KEYS.map(k => `${vt}_${k}`)];
-      if (needed.every(k => docMap[k] === 'approved')) approvedVts.add(vt);
-    }
+      .eq('role', 'driver');
+    const docSummary = buildDocumentSummary('driver', (driverDocs || []) as DocumentLike[], {
+      evaluateAllVehicles: true,
+    });
+    const approvedVts = new Set(
+      docSummary.vehicles.filter(v => v.operational).map(v => v.type),
+    );
 
     const FILTER_MAP: Record<string, string> = { moto: 'moto_envios', auto: 'auto_envios', moto_carro: 'moto_carro_fletes', camion: 'camion_fletes' };
     const VT_MAP: Record<string, string> = { moto: 'moto', auto: 'auto', motocarro: 'moto_carro', camion2t: 'camion' };
