@@ -1,12 +1,12 @@
 'use client';
 
 /**
- * UrgentNotificationPopup — non-blocking card for urgent/high-priority notifications.
+ * UrgentNotificationPopup — full-screen overlay for urgent/high-priority notifications.
  * Shows animated popup with sound + vibration for urgent events.
  * Integrates with useNotifications to auto-display urgent unread notifications.
  */
 
-import { useEffect, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import type React from 'react';
 import type { AppNotification, NotifPriority } from '@/lib/notifications';
 import { Icon } from '@/components/Icon';
@@ -99,19 +99,26 @@ interface Props {
 }
 
 export function UrgentNotificationPopup({ notification, onDismiss, onOpen, variant, soundEnabled = true }: Props) {
+  const [dismissedId, setDismissedId] = useState<string | null>(null);
+  const [animState, setAnimState] = useState<'entering' | 'visible' | 'exiting'>('entering');
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const dismiss = useCallback(() => {
     clearTimeout(timerRef.current);
+    setDismissedId(notification?.id ?? null);
+    setAnimState('entering');
     onDismiss();
-  }, [onDismiss]);
+  }, [notification, onDismiss]);
 
   useEffect(() => {
     if (!notification) return;
+
     const priority = notification.priority as NotifPriority;
 
     // Only show popup for urgent and high
     if (priority !== 'urgent' && priority !== 'high') return;
+
+    const frame = requestAnimationFrame(() => setAnimState('visible'));
 
     // Sound + vibration
     if (soundEnabled) {
@@ -123,56 +130,79 @@ export function UrgentNotificationPopup({ notification, onDismiss, onOpen, varia
       }
     }
 
-    // Keep the compact notification available long enough to open.
+    // Keep urgent alerts visible long enough to read and act on them.
     clearTimeout(timerRef.current);
     timerRef.current = setTimeout(dismiss, priority === 'urgent' ? 10000 : 8000);
 
     return () => {
+      cancelAnimationFrame(frame);
       clearTimeout(timerRef.current);
     };
   }, [notification, soundEnabled, dismiss]);
 
-  if (!notification || (notification.priority !== 'urgent' && notification.priority !== 'high')) return null;
+  const visible = Boolean(
+    notification
+    && (notification.priority === 'urgent' || notification.priority === 'high')
+    && notification.id !== dismissedId
+  );
+  if (!visible || !notification) return null;
 
   const cfg = typeConfig[notification.type] || defaultConfig;
-  const isDriver = variant === 'driver';
 
   return (
     <>
-      {/* Sin fondo bloqueante: la pantalla sigue tocable (aceptar/rechazar) mientras se muestra el aviso */}
+      {/* Backdrop */}
+      <div
+        onClick={dismiss}
+        style={{
+          position: 'fixed',
+          inset: 0,
+          background: animState === 'visible' ? 'rgba(0,0,0,0.4)' : 'rgba(0,0,0,0)',
+          transition: 'background 0.3s ease',
+          zIndex: 9998,
+        }}
+      />
       {/* Popup card — slides in from top */}
       <div style={{
         position: 'fixed',
-        top: isDriver ? 'calc(env(safe-area-inset-top, 0px) + 128px)' : 16,
+        top: animState === 'visible'
+          ? (variant === 'driver' ? 'calc(env(safe-area-inset-top, 0px) + 128px)' : 16)
+          : -120,
         left: '50%',
         transform: 'translateX(-50%)',
-        width: isDriver ? 'min(250px, calc(100vw - 32px))' : 'min(360px, calc(100vw - 32px))',
+        width: variant === 'driver' ? 'min(250px, calc(100vw - 32px))' : 'min(360px, calc(100vw - 32px))',
         background: 'var(--modal-bg)',
         border: `1.5px solid ${cfg.color}40`,
-        borderRadius: isDriver ? 12 : 16,
-        boxShadow: isDriver
-          ? '0 4px 14px rgba(0,0,0,0.22)'
-          : `0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px ${cfg.color}20`,
+        borderRadius: variant === 'driver' ? 12 : 16,
+        boxShadow: `0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px ${cfg.color}20`,
         overflow: 'hidden',
-        animation: 'notificationPopupIn 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
+        transition: 'top 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
         zIndex: 9999,
       }}>
         {/* Priority indicator bar */}
         <div style={{
-          height: isDriver ? 2 : 3,
+          height: 3,
           background: notification.priority === 'urgent'
             ? `linear-gradient(90deg, ${cfg.color}, #ef4444)`
             : cfg.color,
           animation: notification.priority === 'urgent' ? 'urgentPulse 1.5s ease-in-out infinite' : undefined,
         }} />
 
-        <div style={{ padding: isDriver ? '6px 8px' : '14px 16px', display: 'flex', gap: isDriver ? 8 : 12, alignItems: 'center' }}>
-          <button type="button" onClick={() => { onOpen(notification); dismiss(); }} aria-label={`Leer notificación: ${notification.title}`} style={{ display: 'flex', flex: 1, minWidth: 0, gap: isDriver ? 8 : 12, alignItems: 'center', textAlign: 'left', background: 'transparent', border: 0, cursor: 'pointer' }}>
+        <div style={{ padding: variant === 'driver' ? '6px 8px' : '14px 16px', display: 'flex', gap: variant === 'driver' ? 8 : 12, alignItems: 'center' }}>
+          <button
+            type="button"
+            onClick={() => {
+              onOpen(notification);
+              dismiss();
+            }}
+            aria-label={`Leer notificación: ${notification.title}`}
+            style={{ display: 'flex', flex: 1, minWidth: 0, gap: variant === 'driver' ? 8 : 12, alignItems: 'center', textAlign: 'left', background: 'transparent', border: 0, cursor: 'pointer' }}
+          >
           {/* Icon circle */}
           <div style={{
-            width: isDriver ? 28 : 44,
-            height: isDriver ? 28 : 44,
-            borderRadius: isDriver ? 9 : 12,
+            width: variant === 'driver' ? 28 : 44,
+            height: variant === 'driver' ? 28 : 44,
+            borderRadius: variant === 'driver' ? 9 : 12,
             background: cfg.bg,
             display: 'flex',
             alignItems: 'center',
@@ -181,17 +211,17 @@ export function UrgentNotificationPopup({ notification, onDismiss, onOpen, varia
             flexShrink: 0,
             animation: notification.priority === 'urgent' ? 'urgentBounce 0.6s ease' : undefined,
           }}>
-            <Icon name={cfg.icon} size={isDriver ? 15 : 20} />
+            <Icon name={cfg.icon} size={variant === 'driver' ? 15 : 20} />
           </div>
 
           {/* Text content */}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{
               color: 'var(--text-primary)',
-              fontSize: isDriver ? '0.78rem' : undefined,
-              fontWeight: isDriver ? 700 : undefined,
+              fontSize: variant === 'driver' ? '0.78rem' : undefined,
+              fontWeight: variant === 'driver' ? 700 : undefined,
               lineHeight: 1.25,
-              marginBottom: isDriver ? 1 : 2,
+              marginBottom: variant === 'driver' ? 1 : 2,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -199,11 +229,11 @@ export function UrgentNotificationPopup({ notification, onDismiss, onOpen, varia
               {notification.title}
             </div>
             <div style={{
-              color: isDriver ? 'var(--text-secondary)' : '#9ca3af',
-              fontSize: isDriver ? '0.68rem' : '0.78rem',
+              color: variant === 'driver' ? 'var(--text-secondary)' : '#9ca3af',
+              fontSize: variant === 'driver' ? '0.68rem' : '0.78rem',
               lineHeight: 1.3,
               display: '-webkit-box',
-              WebkitLineClamp: isDriver ? 2 : 3,
+              WebkitLineClamp: variant === 'driver' ? 2 : 3,
               WebkitBoxOrient: 'vertical',
               overflow: 'hidden',
               overflowWrap: 'anywhere',
@@ -217,12 +247,12 @@ export function UrgentNotificationPopup({ notification, onDismiss, onOpen, varia
           {/* Close button */}
           <button
             type="button"
-            aria-label="Cerrar aviso"
             onClick={dismiss}
+            aria-label="Cerrar aviso"
             style={{
               background: 'var(--glass-card)',
-              width: isDriver ? 22 : 28,
-              height: isDriver ? 22 : 28,
+              width: variant === 'driver' ? 22 : 28,
+              height: variant === 'driver' ? 22 : 28,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -239,10 +269,6 @@ export function UrgentNotificationPopup({ notification, onDismiss, onOpen, varia
 
       {/* Keyframe animations */}
       <style>{`
-        @keyframes notificationPopupIn {
-          from { opacity: 0; transform: translate(-50%, -40px); }
-          to { opacity: 1; transform: translate(-50%, 0); }
-        }
         @keyframes urgentPulse {
           0%, 100% { opacity: 1; }
           50% { opacity: 0.5; }

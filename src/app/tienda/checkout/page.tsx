@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect, useCallback, useRef, Suspense } from 'react';
+import { useState, useEffect, useCallback, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
@@ -14,7 +14,6 @@ const MapPicker = dynamic(() => import('./MapPicker'), { ssr: false, loading: ()
     Cargando mapa...
   </div>
 ) });
-const PENDING_TRANSFER_KEY = 'tukitask:pending-transfer-checkout';
 
 interface BillingForm {
   name: string;
@@ -50,6 +49,7 @@ interface PaymentInfo {
   transfer: {
     available: boolean;
     source: 'global' | 'vendor' | null;
+    bank_data: BankInfo | null;
   };
 }
 
@@ -83,94 +83,15 @@ function CheckoutInner() {
   });
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('contra_entrega');
   const [paymentInfo, setPaymentInfo] = useState<PaymentInfo | null>(null);
-  const [showTransferStep, setShowTransferStep] = useState(false);
-  const [transferOrderIds, setTransferOrderIds] = useState<string[] | null>(null);
-  const [transferBankData, setTransferBankData] = useState<BankInfo | null>(null);
-  const [transferBankSource, setTransferBankSource] = useState<'global' | 'vendor' | null>(null);
   const [notes,     setNotes]     = useState('');
   const [paymentProofBase64, setPaymentProofBase64] = useState<string | null>(null);
   const [paymentProofMime,   setPaymentProofMime]   = useState<string | null>(null);
   const [paymentProofPreview, setPaymentProofPreview] = useState<string | null>(null);
-  const [transferProofSubmitted, setTransferProofSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [orderIds,   setOrderIds]   = useState<string[] | null>(null);
   const [error,      setError]      = useState<string | null>(null);
   const [geoLoading, setGeoLoading] = useState(false);
   const [vendorDeliveryCities, setVendorDeliveryCities] = useState<VendorDeliveryCity[]>([]);
-  const transferStepRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (showTransferStep) {
-      transferStepRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [showTransferStep]);
-
-  useEffect(() => {
-    const stored = sessionStorage.getItem(PENDING_TRANSFER_KEY);
-    if (!stored) return;
-
-    let pending: {
-      orderIds?: string[];
-      productId?: string | null;
-      cartProductIds?: string[];
-      items?: CheckoutItem[];
-      billing?: BillingForm;
-      delivery?: DeliveryForm;
-      notes?: string;
-    };
-    try {
-      pending = JSON.parse(stored);
-    } catch {
-      sessionStorage.removeItem(PENDING_TRANSFER_KEY);
-      return;
-    }
-
-    const currentCartProductIds = cartItems.map(item => item.id).sort();
-    if (!productId && currentCartProductIds.length === 0 && (pending.cartProductIds?.length ?? 0) > 0) return;
-    const sameCheckout = productId
-      ? pending.productId === productId
-      : !pending.productId && JSON.stringify(pending.cartProductIds ?? []) === JSON.stringify(currentCartProductIds);
-    if (!sameCheckout || !pending.orderIds?.length) {
-      sessionStorage.removeItem(PENDING_TRANSFER_KEY);
-      return;
-    }
-
-    let cancelled = false;
-    void (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session || cancelled) return;
-      try {
-        const response = await fetch('/api/tienda/market-orders/bank-details', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({ orderIds: pending.orderIds }),
-        });
-        const data = await response.json();
-        if (cancelled) return;
-        if (!response.ok || !data.bank_data) {
-          sessionStorage.removeItem(PENDING_TRANSFER_KEY);
-          setError(data.error ?? 'La orden pendiente ya no está disponible.');
-          return;
-        }
-        setItems(pending.items ?? []);
-        if (pending.billing) setBilling(pending.billing);
-        if (pending.delivery) setDelivery(pending.delivery);
-        setNotes(pending.notes ?? '');
-        setPaymentMethod('transferencia');
-        setTransferOrderIds(pending.orderIds ?? []);
-        setTransferBankData(data.bank_data as BankInfo);
-        setTransferBankSource(data.bank_data_source === 'vendor' ? 'vendor' : 'global');
-        setShowTransferStep(true);
-      } catch {
-        if (!cancelled) setError('No se pudo recuperar la orden pendiente.');
-      }
-    })();
-
-    return () => { cancelled = true; };
-  }, [cartItems, productId]);
 
   const availableDeliveryCities = vendorDeliveryCities.length > 0
     ? vendorDeliveryCities.map(item => item.city)
@@ -257,7 +178,10 @@ function CheckoutInner() {
     const url = ve
       ? `/api/payment-info?vendor_email=${encodeURIComponent(ve)}`
       : '/api/payment-info';
-    fetch(url)
+    supabase.auth.getSession()
+      .then(({ data: { session } }) => fetch(url, {
+        headers: session ? { Authorization: `Bearer ${session.access_token}` } : undefined,
+      }))
       .then(r => r.ok ? r.json() : null)
       .then(d => { if (d) setPaymentInfo(d); })
       .catch(() => {});
@@ -388,18 +312,8 @@ function CheckoutInner() {
     reader.readAsDataURL(file);
   }
 
-  function handlePaymentMethodChange(method: PaymentMethod) {
-    if (transferOrderIds) return;
-    setPaymentMethod(method);
-    setShowTransferStep(false);
-    setPaymentProofBase64(null);
-    setPaymentProofMime(null);
-    setPaymentProofPreview(null);
-    setError(null);
-  }
-
-  async function handleSubmit(e?: React.FormEvent) {
-    e?.preventDefault();
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
     if (!items.length) { setError('No hay productos para comprar.'); return; }
     if (!paymentInfo?.cash_on_delivery?.available && !paymentInfo?.transfer?.available) {
       setError('No hay métodos de pago disponibles para este pedido.');
@@ -431,7 +345,7 @@ function CheckoutInner() {
       setError('La ciudad seleccionada no acepta transferencia bancaria. Elegí otra opción de pago.');
       return;
     }
-    if (paymentMethod === 'transferencia' && transferOrderIds && !paymentProofBase64) {
+    if (paymentMethod === 'transferencia' && !paymentProofBase64) {
       setError('Adjuntá el comprobante de pago para continuar.');
       return;
     }
@@ -444,65 +358,6 @@ function CheckoutInner() {
         setSubmitting(false);
         return;
       }
-
-      if (paymentMethod === 'transferencia' && !transferOrderIds) {
-        const createResponse = await fetch('/api/tienda/checkout', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({ items, billing, delivery, notes, payment_method: paymentMethod }),
-        });
-        const created = await createResponse.json();
-        if (!createResponse.ok || !created.success) {
-          throw new Error(created.error ?? 'No se pudo generar el pedido');
-        }
-        if (!Array.isArray(created.orderIds) || created.orderIds.length === 0 || !created.bank_data) {
-          throw new Error('El pedido se generó, pero no se pudieron cargar los datos bancarios. Contactá al soporte antes de volver a generar otro pedido.');
-        }
-
-        setTransferOrderIds(created.orderIds as string[]);
-        setTransferBankData(created.bank_data as BankInfo);
-        setTransferBankSource(created.bank_data_source === 'vendor' ? 'vendor' : 'global');
-        sessionStorage.setItem(PENDING_TRANSFER_KEY, JSON.stringify({
-          orderIds: created.orderIds,
-          productId,
-          cartProductIds: productId ? [] : items.map(item => item.productId).sort(),
-          items,
-          billing,
-          delivery,
-          notes,
-        }));
-        setShowTransferStep(true);
-        return;
-      }
-
-      if (paymentMethod === 'transferencia' && transferOrderIds) {
-        const proofResponse = await fetch('/api/tienda/market-orders/payment-proof', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({
-            orderIds: transferOrderIds,
-            payment_proof_base64: paymentProofBase64,
-            payment_proof_mime: paymentProofMime,
-          }),
-        });
-        const proofResult = await proofResponse.json();
-        if (!proofResponse.ok || !proofResult.success) {
-          throw new Error(proofResult.error ?? 'No se pudo enviar el comprobante');
-        }
-
-        clearCart();
-        sessionStorage.removeItem(PENDING_TRANSFER_KEY);
-        setTransferProofSubmitted(true);
-        setOrderIds(transferOrderIds);
-        return;
-      }
-
       const res = await fetch('/api/tienda/checkout', {
         method: 'POST',
         headers: {
@@ -541,12 +396,11 @@ function CheckoutInner() {
       <div className="tnd-page" style={{ maxWidth: 560, margin: '0 auto', textAlign: 'center', padding: '60px 20px' }}>
         <div style={{ fontSize: '4rem', marginBottom: 16 }}>🎉</div>
         <h2 style={{ fontSize: '1.6rem', fontWeight: 900, color: 'var(--tnd-text-primary)', marginBottom: 8 }}>
-          {transferProofSubmitted ? 'Comprobante enviado para verificación' : '¡Pedido confirmado!'}
+          ¡Pedido confirmado!
         </h2>
         <p style={{ color: 'var(--tnd-text-secondary)', marginBottom: 24, lineHeight: 1.6 }}>
-          {transferProofSubmitted
-            ? 'El vendedor revisará el comprobante. El pedido se preparará cuando confirme el pago.'
-            : 'Tu pedido fue procesado exitosamente. El vendedor recibirá tu solicitud y se pondrá en contacto.'}
+          Tu pedido fue procesado exitosamente.<br />
+          El vendedor recibirá tu solicitud y se pondrá en contacto.
         </p>
         <div style={{ background: 'var(--tnd-success-bg)', border: '1px solid var(--tnd-success)', borderRadius: 12, padding: '14px 18px', marginBottom: 28 }}>
           <p style={{ color: 'var(--tnd-success)', fontWeight: 700, fontSize: '0.85rem', margin: 0 }}>
@@ -660,16 +514,7 @@ function CheckoutInner() {
                   <select
                     className="tnd-checkout-input"
                     value={delivery.ciudad}
-                    disabled={Boolean(transferOrderIds)}
-                    onChange={e => {
-                      setDelivery(d => ({ ...d, ciudad: e.target.value }));
-                      setShowTransferStep(false);
-                      setPaymentProofBase64(null);
-                      setPaymentProofMime(null);
-                      setPaymentProofPreview(null);
-                      setTransferProofSubmitted(false);
-                      setError(null);
-                    }}
+                    onChange={e => setDelivery(d => ({ ...d, ciudad: e.target.value }))}
                     required
                   >
                     {availableDeliveryCities.map(c => <option key={c} value={c}>{c}</option>)}
@@ -741,67 +586,63 @@ function CheckoutInner() {
               <h2 className="tnd-checkout-section-title">Método de pago</h2>
 
               {/* Contra entrega */}
-              {
+              {cashAllowedForCity && (
                 <label className="tnd-checkout-checkbox-row" style={{ alignItems:'flex-start', gap:12, marginBottom: transferAllowedForCity ? 12 : 0 }}>
                   <input
                     type="radio"
                     name="payment_method"
                     checked={paymentMethod === 'contra_entrega'}
-                    disabled={!cashAllowedForCity || Boolean(transferOrderIds)}
-                    onChange={() => handlePaymentMethodChange('contra_entrega')}
+                    onChange={() => setPaymentMethod('contra_entrega')}
                     style={{ marginTop: 4 }}
                   />
                   <span>
                     <strong>Contra entrega</strong>
                     <br />
                     <span style={{ color:'var(--tnd-text-muted)', fontSize:'0.78rem' }}>
-                      {cashAllowedForCity ? 'Pagás cuando recibís el producto.' : 'No disponible en esta ciudad.'}
+                      Pagás cuando recibís el producto.
                     </span>
                   </span>
                 </label>
-              }
+              )}
 
               {/* Transferencia — solo si hay datos bancarios disponibles */}
-              {
+              {transferAllowedForCity && (
                 <>
                   <label className="tnd-checkout-checkbox-row" style={{ alignItems:'flex-start', gap:12 }}>
                     <input
                       type="radio"
                       name="payment_method"
                       checked={paymentMethod === 'transferencia'}
-                      disabled={!transferAllowedForCity || Boolean(transferOrderIds)}
-                      onChange={() => handlePaymentMethodChange('transferencia')}
+                      onChange={() => setPaymentMethod('transferencia')}
                       style={{ marginTop: 4 }}
                     />
                     <span>
                       <strong>Transferencia bancaria</strong>
                       <br />
                       <span style={{ color:'var(--tnd-text-muted)', fontSize:'0.78rem' }}>
-                        {transferAllowedForCity
-                          ? <strong>En esta ciudad, el pedido se procesa con pago anticipado para recibir tu producto.</strong>
-                          : 'No disponible en esta ciudad.'}
+                        <strong>En esta ciudad, el pedido se procesa con pago anticipado para recibir tu producto.</strong>
                       </span>
                     </span>
                   </label>
 
                   {/* Datos bancarios cuando se selecciona transferencia */}
-                  {paymentMethod === 'transferencia' && showTransferStep && transferBankData && (
-                    <div ref={transferStepRef} style={{ marginTop: 12, padding: '14px 16px', background: 'var(--tnd-surface-2)', border: '1px solid var(--tnd-border)', borderRadius: 12 }}>
+                  {paymentMethod === 'transferencia' && paymentInfo?.transfer?.bank_data && (
+                    <div style={{ marginTop: 12, padding: '14px 16px', background: 'var(--tnd-surface-2)', border: '1px solid var(--tnd-border)', borderRadius: 12 }}>
                       <p style={{ fontWeight: 800, fontSize: '0.82rem', color: 'var(--tnd-text-primary)', marginBottom: 10 }}>
                         🏦 Datos para la transferencia
                       </p>
-                      {transferBankSource === 'vendor' && (
+                      {paymentInfo?.transfer?.source === 'vendor' && (
                         <p style={{ fontSize: '0.72rem', color: 'var(--tnd-text-muted)', marginBottom: 8, fontStyle: 'italic' }}>
                           Datos bancarios del vendedor
                         </p>
                       )}
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                         {([
-                          ['Banco',           transferBankData.banco],
-                          ['Titular',         transferBankData.titular],
-                          ['Cuenta',          transferBankData.cuenta],
-                          ['Alias / CBU',     transferBankData.alias],
-                          ['Tipo de cuenta',  transferBankData.tipo_cuenta],
+                          ['Banco',           paymentInfo?.transfer?.bank_data?.banco],
+                          ['Titular',         paymentInfo?.transfer?.bank_data?.titular],
+                          ['Cuenta',          paymentInfo?.transfer?.bank_data?.cuenta],
+                          ['Alias / CBU',     paymentInfo?.transfer?.bank_data?.alias],
+                          ['Tipo de cuenta',  paymentInfo?.transfer?.bank_data?.tipo_cuenta],
                         ] as [string, string | undefined][])
                           .filter(([, v]) => v)
                           .map(([label, value]) => (
@@ -833,9 +674,9 @@ function CheckoutInner() {
                     </div>
                   )}
                 </>
-              }
+              )}
 
-              {!cashAllowedForCity && !transferAllowedForCity && (
+              {!paymentInfo?.cash_on_delivery?.available && !paymentInfo?.transfer?.available && (
                 <div style={{ marginTop: 4, padding: '12px 14px', borderRadius: 12, background: 'var(--tnd-danger-bg)', border: '1px solid var(--tnd-danger)' }}>
                   <p style={{ margin: 0, color: 'var(--tnd-danger)', fontSize: '0.8rem', lineHeight: 1.5 }}>
                     No hay métodos de pago disponibles para este pedido en este momento.
@@ -918,9 +759,7 @@ function CheckoutInner() {
                   </p>
                   <p style={{ margin:'4px 0 0', color:'var(--tnd-text-muted)', fontSize:'0.78rem', lineHeight:1.5 }}>
                     {paymentMethod === 'transferencia'
-                      ? showTransferStep
-                        ? 'Realizá la transferencia y subí el comprobante.'
-                        : 'Al confirmar, verás los datos para transferir y cargar el comprobante.'
+                      ? 'Realizá la transferencia y subí el comprobante.'
                       : 'Pagar al recibir el producto.'}
                   </p>
                 </div>
@@ -933,20 +772,11 @@ function CheckoutInner() {
               )}
 
               <button
-                type={paymentMethod === 'transferencia' && !transferOrderIds ? 'button' : 'submit'}
-                onClick={paymentMethod === 'transferencia' && !transferOrderIds
-                  ? () => void handleSubmit()
-                  : undefined}
+                type="submit"
                 disabled={submitting || !items.length || (!cashAllowedForCity && !transferAllowedForCity)}
                 style={{ width:'100%', height:50, background:'var(--tnd-accent)', color:'var(--tnd-accent-text)', border:'none', borderRadius:13, fontSize:'1rem', fontWeight:900, cursor:'pointer', transition:'background 0.15s', display:'flex', alignItems:'center', justifyContent:'center', gap:8, opacity: (submitting || !items.length) ? 0.6 : 1 }}
               >
-                {submitting
-                  ? '⏳ Procesando...'
-                  : paymentMethod === 'transferencia'
-                    ? transferOrderIds
-                      ? 'Enviar comprobante para verificación'
-                      : 'Generar orden y ver datos bancarios'
-                    : '✅ Confirmar pedido'}
+                {submitting ? '⏳ Procesando...' : '✅ Confirmar pedido'}
               </button>
 
               <p style={{ fontSize:'0.72rem', color:'var(--tnd-text-muted)', textAlign:'center', marginTop:10, lineHeight:1.5 }}>

@@ -5,6 +5,8 @@ export type AdminLink = {
   href: string;
   matchPaths?: string[];
   note?: string;
+  featured?: boolean;
+  live?: boolean;
 };
 
 export type AdminSection = {
@@ -21,7 +23,7 @@ export const adminNavigation: AdminSection[] = [
     id: 'operaciones', label: 'Operaciones', icon: 'truck',
     links: [
       { label: 'Pedidos y servicios', href: '/admin/orders' },
-      { label: 'Rutas en vivo', href: '/admin/ruta' },
+      { label: 'Rutas en vivo', href: '/admin/ruta', featured: true, live: true },
       { label: 'Pedidos sospechosos', href: '/admin/orders/suspicious' },
       { label: 'Reportes y disputas', href: '/admin/reports', matchPaths: ['/admin/vendors/pedidos/disputas'] },
       { label: 'Calificaciones', href: '/admin/ratings' },

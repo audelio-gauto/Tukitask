@@ -55,6 +55,7 @@ const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus[]>> = {
   ready:      ['in_transit'],
   in_transit: ['delivered'],
 };
+const BULK_STATUS_OPTIONS: OrderStatus[] = ['preparing', 'ready', 'in_transit', 'delivered', 'cancelled'];
 
 /* ── Helpers ────────────────────────────────────────────── */
  
@@ -140,14 +141,14 @@ type TabKey = 'all' | OrderStatus | 'awaiting_confirmation';
 const DELIVERED_STATUSES: OrderStatus[] = ['delivered', 'commission_charged'];
 
 const TABS: { key: TabKey; label: string }[] = [
-  { key: 'all',                  label: 'Todos'            },
-  { key: 'pending',             label: 'En espera'        },
+  { key: 'all',        label: 'Todos'      },
+  { key: 'pending',    label: 'En espera'  },
   { key: 'awaiting_confirmation', label: 'Confirmando pago' },
-  { key: 'preparing',           label: 'Preparando'       },
-  { key: 'ready',               label: 'Listos'           },
-  { key: 'in_transit',          label: 'En camino'        },
-  { key: 'delivered',           label: 'Entregados'       },
-  { key: 'cancelled',           label: 'Cancelados'       },
+  { key: 'preparing',  label: 'Preparando' },
+  { key: 'ready',      label: 'Listos'     },
+  { key: 'in_transit', label: 'En camino'  },
+  { key: 'delivered',  label: 'Entregados' },
+  { key: 'cancelled',  label: 'Cancelados' },
 ];
 
 /* ══════════════════════════════════════════════════════════ */
@@ -167,7 +168,6 @@ export default function PedidosPage() {
   useEffect(() => {
     const orderId = searchParams.get('order_id');
     if (!orderId) return;
-
     setExpanded(orderId);
     setActiveTab('all');
   }, [searchParams]);
@@ -191,9 +191,7 @@ export default function PedidosPage() {
       if (activeTab === 'awaiting_confirmation') {
         return o.paymentMethod === 'transferencia' && o.paymentStatus === 'awaiting_confirmation' && o.status !== 'cancelled';
       }
-      if (activeTab === 'delivered') {
-        return DELIVERED_STATUSES.includes(o.status);
-      }
+      if (activeTab === 'delivered') return DELIVERED_STATUSES.includes(o.status);
       return o.status === activeTab;
     })
     .filter(o => {
@@ -209,9 +207,9 @@ export default function PedidosPage() {
     });
 
   const selectedOrders = orders.filter(order => selectedIds.includes(order.id));
-  const bulkOptions = Array.from(new Set(selectedOrders.flatMap(order => getSelectableStatuses(order))));
   const allVisibleSelected = filtered.length > 0 && filtered.every(order => selectedIds.includes(order.id));
-  const someVisibleSelected = filtered.some(order => selectedIds.includes(order.id));
+  const bulkOptions = BULK_STATUS_OPTIONS
+    .filter(status => selectedOrders.length > 0 && selectedOrders.every(order => getSelectableStatuses(order).includes(status)));
 
   function toggleOrderSelection(id: string) {
     setSelectedIds(prev => prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]);
@@ -220,11 +218,9 @@ export default function PedidosPage() {
   function toggleSelectVisible() {
     setSelectedIds(prev => {
       const visibleIds = filtered.map(order => order.id);
-      const containsAll = visibleIds.every(id => prev.includes(id));
-      if (containsAll) {
-        return prev.filter(id => !visibleIds.includes(id));
-      }
-      return Array.from(new Set([...prev, ...visibleIds]));
+      return allVisibleSelected
+        ? prev.filter(id => !visibleIds.includes(id))
+        : Array.from(new Set([...prev, ...visibleIds]));
     });
   }
 
@@ -233,17 +229,13 @@ export default function PedidosPage() {
     if (k === 'awaiting_confirmation') {
       return orders.filter(o => o.paymentMethod === 'transferencia' && o.paymentStatus === 'awaiting_confirmation' && o.status !== 'cancelled').length;
     }
-    if (k === 'delivered') {
-      return orders.filter(o => DELIVERED_STATUSES.includes(o.status)).length;
-    }
+    if (k === 'delivered') return orders.filter(o => DELIVERED_STATUSES.includes(o.status)).length;
     return orders.filter(o => o.status === k).length;
   };
 
   function getSelectableStatuses(order: MarketOrder): OrderStatus[] {
     if (order.status === 'cancelled') return ['cancelled'];
-    if (order.paymentMethod === 'transferencia' && order.paymentStatus === 'awaiting_confirmation') {
-      return ['cancelled'];
-    }
+    if (order.paymentMethod === 'transferencia' && order.paymentStatus === 'awaiting_confirmation') return ['cancelled'];
     return NEXT_STATUS[order.status] ?? [];
   }
 
@@ -263,53 +255,6 @@ export default function PedidosPage() {
     }
   }
 
-  async function applyBulkStatus() {
-    if (!bulkStatus || selectedIds.length === 0) return;
-    if (bulkStatus === 'cancelled' && !window.confirm('¿Seguro que deseas cancelar los pedidos seleccionados?')) return;
-    if (bulkStatus === 'delivered' && !window.confirm('¿Confirmas que los pedidos seleccionados fueron entregados?')) return;
-
-    setBulkBusy(true);
-    try {
-      const results = await Promise.allSettled(selectedIds.map(async (id) => {
-        const current = orders.find(order => order.id === id);
-        if (!current) return null;
-        if (current.status === 'cancelled') return null;
-
-        const res = await authFetch(`/api/tienda/market-orders/${id}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ status: bulkStatus }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || 'No se pudo actualizar el pedido');
-        }
-        return { id, status: (data.status ?? bulkStatus) as OrderStatus };
-      }));
-
-      const updated = results
-        .filter((result): result is PromiseFulfilledResult<{ id: string; status: OrderStatus } | null> => result.status === 'fulfilled' && result.value !== null)
-        .map(result => result.value as { id: string; status: OrderStatus });
-
-      if (updated.length > 0) {
-        setOrders(prev => prev.map(order => {
-          const match = updated.find(item => item.id === order.id);
-          return match ? { ...order, status: match.status } : order;
-        }));
-      }
-
-      if (results.some(result => result.status === 'rejected')) {
-        const failed = results.filter(result => result.status === 'rejected');
-        const message = failed[0]?.reason && typeof failed[0].reason === 'object' && 'message' in failed[0].reason ? String(failed[0].reason.message) : 'No se pudo actualizar uno o más pedidos';
-        alert(message);
-      }
-
-      setSelectedIds([]);
-      setBulkStatus('');
-    } finally {
-      setBulkBusy(false);
-    }
-  }
-
   async function confirmTransfer(id: string) {
     if (!window.confirm('¿Confirmas que recibiste el pago por transferencia?')) return;
     setBusyId(id);
@@ -325,6 +270,41 @@ export default function PedidosPage() {
         : order));
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function applyBulkStatus() {
+    if (!bulkStatus || selectedIds.length === 0 || !bulkOptions.includes(bulkStatus)) return;
+    if (bulkStatus === 'cancelled' && !window.confirm('¿Seguro que deseas cancelar los pedidos seleccionados?')) return;
+    if (bulkStatus === 'delivered' && !window.confirm('¿Confirmas que los pedidos seleccionados fueron entregados?')) return;
+
+    setBulkBusy(true);
+    try {
+      const eligibleOrders = selectedOrders.filter(order => getSelectableStatuses(order).includes(bulkStatus));
+      const results = await Promise.allSettled(eligibleOrders.map(async order => {
+        const res = await authFetch(`/api/tienda/market-orders/${order.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: bulkStatus }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'No se pudo actualizar el pedido');
+        return { id: order.id, status: (data.status ?? bulkStatus) as OrderStatus };
+      }));
+      const updated = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      if (updated.length) {
+        setOrders(prev => prev.map(order => {
+          const item = updated.find(update => update.id === order.id);
+          return item ? { ...order, status: item.status } : order;
+        }));
+      }
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed?.status === 'rejected') {
+        alert(failed.reason instanceof Error ? failed.reason.message : 'No se pudo actualizar uno o más pedidos');
+      }
+      setSelectedIds([]);
+      setBulkStatus('');
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -385,34 +365,45 @@ export default function PedidosPage() {
             <button
               className="vnd-btn vnd-btn-secondary vnd-btn-sm"
               onClick={toggleSelectVisible}
-              style={{ opacity: filtered.length === 0 ? 0.5 : 1 }}
               disabled={filtered.length === 0}
             >
               {allVisibleSelected ? 'Quitar visibles' : 'Seleccionar visibles'}
             </button>
           </div>
-
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <label htmlFor="bulk-order-status">Cambiar estado</label>
             <select
+              id="bulk-order-status"
               value={bulkStatus}
               onChange={event => setBulkStatus(event.target.value as OrderStatus | '')}
               className="vnd-btn vnd-btn-sm"
               style={{ background: 'var(--vnd-surface-2)', color: 'var(--vnd-text-primary)', border: '1px solid var(--vnd-border)', minWidth: 170 }}
-              disabled={bulkBusy || bulkOptions.length === 0}
             >
-              <option value="">Cambiar estado</option>
-              {bulkOptions.map(option => (
-                <option key={option} value={option}>
-                  {option === 'preparing' ? 'Preparando' : option === 'ready' ? 'Listo' : option === 'in_transit' ? 'En camino' : option === 'delivered' ? 'Entregado' : 'Cancelar pedido'}
+              <option value="">Seleccionar estado</option>
+              {bulkOptions.map(status => (
+                <option key={status} value={status}>
+                  {status === 'preparing' ? 'Preparando'
+                    : status === 'ready' ? 'Listo'
+                    : status === 'in_transit' ? 'En camino'
+                    : status === 'delivered' ? 'Entregado'
+                    : status === 'cancelled' ? 'Cancelar pedido'
+                    : status}
                 </option>
               ))}
             </select>
             <button
               className="vnd-btn vnd-btn-primary vnd-btn-sm"
               onClick={() => void applyBulkStatus()}
-              disabled={bulkBusy || !bulkStatus || bulkOptions.length === 0}
+              disabled={!bulkStatus || bulkBusy}
             >
               {bulkBusy ? 'Aplicando...' : 'Aplicar'}
+            </button>
+            <button
+              className="vnd-btn vnd-btn-secondary vnd-btn-sm"
+              onClick={() => { setSelectedIds([]); setBulkStatus(''); }}
+              disabled={bulkBusy}
+            >
+              Limpiar
             </button>
           </div>
         </div>
@@ -459,7 +450,6 @@ export default function PedidosPage() {
                   const cfg     = S[order.status];
                   const paymentPending = order.paymentMethod === 'transferencia' &&
                     order.paymentStatus === 'awaiting_confirmation' && order.status !== 'cancelled';
-                  const hasPaymentProof = Boolean(order.paymentProofUrl);
                   const nexts   = paymentPending
                     ? (NEXT_STATUS[order.status] ?? []).filter(next => next === 'cancelled')
                     : NEXT_STATUS[order.status] ?? [];
@@ -553,11 +543,9 @@ export default function PedidosPage() {
                                 }}
                               >
                                 <option value={paymentPending ? 'awaiting_confirmation' : order.status}>
-                                  {paymentPending
-                                    ? hasPaymentProof ? 'Comprobante en verificación' : 'Esperando comprobante'
-                                    : cfg.label}
+                                  {paymentPending ? 'Confirmando el pago' : cfg.label}
                                 </option>
-                                {paymentPending && hasPaymentProof && <option value="confirm_transfer">Confirmar pago</option>}
+                                {paymentPending && <option value="confirm_transfer">Confirmar pago</option>}
                                 {nexts.map(next => (
                                   <option key={next} value={next}>
                                     {next === 'preparing' ? 'Preparando'
@@ -568,7 +556,7 @@ export default function PedidosPage() {
                                   </option>
                                 ))}
                               </select>
-                              {order.paymentMethod === 'transferencia' && order.paymentStatus === 'confirmed' && !['preparing', 'ready', 'in_transit', 'delivered', 'commission_charged'].includes(order.status) && (
+                              {order.paymentMethod === 'transferencia' && order.paymentStatus === 'confirmed' && (
                                 <span className="vnd-badge vnd-badge-green">Pago confirmado</span>
                               )}
                             </div>
@@ -661,13 +649,9 @@ export default function PedidosPage() {
 
                                 {order.paymentMethod === 'transferencia' && (
                                   <div style={{ marginTop: 16 }}>
-                                    {!['preparing', 'ready', 'in_transit', 'delivered', 'commission_charged'].includes(order.status) && (
-                                      <p style={{ fontSize: '0.78rem', fontWeight: 700, color: paymentPending ? '#b45309' : '#15803d', margin: '0 0 8px' }}>
-                                        {paymentPending
-                                          ? order.paymentProofUrl ? 'Comprobante enviado para verificación' : 'Esperando comprobante del cliente'
-                                          : order.paymentStatus === 'confirmed' ? 'Pago confirmado' : 'Estado de pago no disponible'}
-                                      </p>
-                                    )}
+                                    <p style={{ fontSize: '0.78rem', fontWeight: 700, color: paymentPending ? '#b45309' : '#15803d', margin: '0 0 8px' }}>
+                                      {paymentPending ? 'Confirmando pago' : order.paymentStatus === 'confirmed' ? 'Pago confirmado' : 'Estado de pago no disponible'}
+                                    </p>
                                     <p style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--vnd-text-muted)', marginBottom: 8 }}>
                                       Comprobante de pago
                                     </p>

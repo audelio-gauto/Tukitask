@@ -79,6 +79,11 @@ export default function AdminSidebar({ mobileOpen, onClose }: Props) {
   const hasMatches = adminNavigation.some(section =>
     section.links.some(link => normalize(`${section.label} ${link.label} ${link.note ?? ''}`).includes(query)),
   );
+  const featuredLinks = adminNavigation.flatMap(section =>
+    section.links
+      .filter(link => link.featured && (!query || normalize(`${section.label} ${link.label} ${link.note ?? ''}`).includes(query)))
+      .map(link => ({ link }))
+  );
 
   return (
     <>
@@ -99,9 +104,22 @@ export default function AdminSidebar({ mobileOpen, onClose }: Props) {
           <Link href="/admin" onClick={onClose} className={`adm-nav-section${pathname === '/admin' ? ' is-active' : ''}`} aria-current={pathname === '/admin' ? 'page' : undefined}>
             <Icon name="home" size={19} /><span>Inicio</span>
           </Link>
+          {featuredLinks.map(({ link }) => (
+            <Link
+              key={link.href}
+              href={link.href}
+              onClick={onClose}
+              className={`adm-nav-section adm-nav-featured-link${active?.href === link.href ? ' is-active' : ''}`}
+              aria-current={active?.href === link.href ? 'page' : undefined}
+            >
+              <Icon name="map" size={19} />
+              <span>{link.label}</span>
+              {link.live && <span className="adm-nav-live-pill"><span aria-hidden="true" />EN VIVO</span>}
+            </Link>
+          ))}
           {adminNavigation.map(section => {
             const links = section.links.filter(link =>
-              !query || normalize(`${section.label} ${link.label} ${link.note ?? ''}`).includes(query),
+              !link.featured && (!query || normalize(`${section.label} ${link.label} ${link.note ?? ''}`).includes(query)),
             );
             if (!links.length) return null;
             const expanded = !!query || openSection === section.id;

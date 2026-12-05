@@ -46,7 +46,7 @@ export default function VendorsDashboard() {
       color: 'amber',
       links: [
         { label: 'Lista de Vendedores', href: '/admin/vendors/lista' },
-        { label: 'Registros y estados', href: '/admin/vendors/verificaciones' },
+        { label: 'Verificaciones', href: '/admin/vendors/verificaciones' },
         { label: 'Bloqueos / Suspensiones', href: '/admin/vendors/bloqueos' },
       ],
     },

@@ -114,7 +114,10 @@ export function NotificationBell({ userEmail, className, variant, soundEnabled =
     if (latestUrgent) {
       const frame = requestAnimationFrame(() => setBellAnim(true));
       const t = setTimeout(() => setBellAnim(false), 1000);
-      return () => { cancelAnimationFrame(frame); clearTimeout(t); };
+      return () => {
+        cancelAnimationFrame(frame);
+        clearTimeout(t);
+      };
     }
   }, [latestUrgent]);
 
@@ -137,7 +140,9 @@ export function NotificationBell({ userEmail, className, variant, soundEnabled =
     if (!n.read) {
       void markRead([n.id]).catch(error => {
         console.error('[notifications] No se pudo marcar como leída:', error);
-        if (selectedIdRef.current === n.id && readAttemptRef.current === attempt) setReadError('No se pudo marcar como leída. Volvé a abrirla para reintentar.');
+        if (selectedIdRef.current === n.id && readAttemptRef.current === attempt) {
+          setReadError('No se pudo marcar como leída. Volvé a abrirla para reintentar.');
+        }
       });
     }
   };
@@ -147,9 +152,21 @@ export function NotificationBell({ userEmail, className, variant, soundEnabled =
   // Las solicitudes del conductor se avisan solo con la notificación nativa
   // de Android, igual que al técnico: sin popup dentro del panel.
   const requestPopup = !!latestUrgent && (popupOnlyTypes ?? []).includes(latestUrgent.type);
+  const selectedUrl = selected ? notificationUrl(selected, pathname) : null;
 
   return (
     <>
+      {selected && <NotificationDetail
+        notification={selected}
+        error={readError}
+        onClose={closeDetail}
+        fallbackFocusRef={bellRef}
+        onNavigate={selectedUrl ? () => {
+          closeDetail();
+          router.push(selectedUrl);
+        } : undefined}
+      />}
+
       {/* Urgent popup overlay */}
       <UrgentNotificationPopup
         notification={requestPopup ? null : latestUrgent}
@@ -158,17 +175,6 @@ export function NotificationBell({ userEmail, className, variant, soundEnabled =
         soundEnabled={soundEnabled}
         variant={variant === 'driver' ? 'driver' : undefined}
       />
-
-      {selected && <NotificationDetail
-        notification={selected}
-        error={readError}
-        onClose={closeDetail}
-        fallbackFocusRef={bellRef}
-        onNavigate={notificationUrl(selected, pathname) ? () => {
-          const url = notificationUrl(selected, pathname);
-          if (url) { closeDetail(); router.push(url); }
-        } : undefined}
-      />}
 
       <div
         ref={panelRef}
@@ -267,10 +273,13 @@ export function NotificationBell({ userEmail, className, variant, soundEnabled =
               </span>
               {unreadCount > 0 && (
                 <button
-                  onClick={() => { setListError(null); void markAllRead().catch(error => {
-                    console.error('[notifications] No se pudieron marcar como leídas:', error);
-                    setListError('No se pudieron marcar las notificaciones como leídas. Intentá nuevamente.');
-                  }); }}
+                  onClick={() => {
+                    setListError(null);
+                    void markAllRead().catch(error => {
+                      console.error('[notifications] No se pudieron marcar como leídas:', error);
+                      setListError('No se pudieron marcar las notificaciones como leídas. Intentá nuevamente.');
+                    });
+                  }}
                   style={{
                     background: 'none',
                     border: 'none',

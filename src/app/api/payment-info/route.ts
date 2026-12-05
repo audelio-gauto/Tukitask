@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { sbAdmin } from '@/lib/apiAuth';
+import { getAuthUser, sbAdmin } from '@/lib/apiAuth';
 
 /**
  * GET /api/payment-info?vendor_email=xxx@mail.com
@@ -8,11 +8,12 @@ import { sbAdmin } from '@/lib/apiAuth';
  *   - Si "Transferencia Bancaria" global está activa → bank_data del marketplace
  *   - Si está inactiva → bank_data del vendedor específico
  *
- * No requiere autenticación (lo usan clientes anónimos o autenticados en el checkout).
+ * La configuración de métodos es pública; los datos bancarios solo se exponen a usuarios autenticados.
  */
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const vendorEmail = searchParams.get('vendor_email') ?? '';
+  const authUser = await getAuthUser(req);
 
   const db = sbAdmin();
 
@@ -70,6 +71,7 @@ export async function GET(req: Request) {
     transfer: {
       available:   activeTransferEnabled,
       source:      bankDataSource,
+      bank_data:   authUser ? bankData : null,
     },
     cash_on_delivery: {
       available: cashActive,

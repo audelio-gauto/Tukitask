@@ -13,7 +13,7 @@ async function getAuthUidByEmail(db: ReturnType<typeof sbAdmin>, email: string):
   while (page <= 20) {
     const { data, error } = await db.auth.admin.listUsers({ page, perPage: 100 });
     if (error || !data?.users?.length) break;
-    const found = data.users.find((u: any) => u.email?.toLowerCase() === target);
+    const found = data.users.find((user: { email?: string | null }) => user.email?.toLowerCase() === target);
     if (found) return found.id;
     if (data.users.length < 100) break;
     page++;
@@ -54,8 +54,8 @@ export async function POST(req: Request) {
     if (userErr || !targetUser) {
       return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 404 });
     }
-    if (['admin', 'super_admin', 'owner'].includes(targetUser.role)) {
-      return NextResponse.json({ error: 'No se puede suspender un administrador' }, { status: 403 });
+    if (!['driver', 'tecnico', 'servicio'].includes(targetUser.role)) {
+      return NextResponse.json({ error: 'Solo se pueden gestionar conductores y técnicos desde rutas en vivo' }, { status: 403 });
     }
 
     // Resolve the real auth.users UUID by email (users.id may differ from auth.users.id)

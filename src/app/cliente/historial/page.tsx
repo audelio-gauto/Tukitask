@@ -690,7 +690,7 @@ export default function ClienteHistorialPage() {
                                         );
                                       })}
                                       {/* Summary counts */}
-                                      {(() => {
+                                      {!isOrderChatClosed(item.data.status) && (() => {
                                         const deliveredCount = (item.data as Order).order_stops!.filter(s => s.status === 'delivered').length;
                                         const failedCount = (item.data as Order).order_stops!.filter(s => s.status === 'failed').length;
                                         return deliveredCount > 0 || failedCount > 0 ? (
@@ -745,7 +745,7 @@ export default function ClienteHistorialPage() {
                       )}
                       {((item.data as Order).driver_name) && (
                         <div style={{ display: 'flex', gap: 8, borderTop: '1px solid rgba(245,197,24,0.12)', paddingTop: 8 }}>
-                          {!isOrderChatClosed(item.data.status) && (() => {
+                          {(() => {
                             const refDate = (item.data as Order).completed_at ?? item.data.created_at;
                             const chatOk = refDate ? Date.now() - new Date(refDate).getTime() < 24 * 60 * 60 * 1000 : false;
                             return chatOk ? (
@@ -754,7 +754,8 @@ export default function ClienteHistorialPage() {
                                 className="tuki-btn tuki-btn-warning"
                                 style={{ flex: 1, fontSize: '0.8rem' }}
                               >
-                                <Icon name="chat" size={14} /> Chat con el driver
+                                <Icon name="chat" size={14} />
+                                Chat con el driver
                               </button>
                             ) : null;
                           })()}
@@ -767,15 +768,6 @@ export default function ClienteHistorialPage() {
                             Reportar
                           </button>
                         </div>
-                      )}
-                      {['delivered','client_confirmed','commission_charged'].includes(item.data.status) && (
-                        <Link
-                          href={`/cliente/recibo/${item.data.id}`}
-                          className="tuki-btn tuki-btn-sm"
-                          style={{ display: 'flex', justifyContent: 'center', marginTop: 8, fontSize: '0.78rem', textDecoration: 'none' }}
-                        >
-                          🧾 Ver recibo
-                        </Link>
                       )}
                       {/* Tip + Favourite row */}
                       {['delivered','client_confirmed','commission_charged'].includes(item.data.status) && (item.data as Order).driver_email && (
@@ -821,6 +813,10 @@ export default function ClienteHistorialPage() {
           {
             icon: (<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>),
             label: 'Home', path: '/cliente', active: false,
+          },
+          {
+            icon: (<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>),
+            label: 'Solicitar', path: '/cliente', active: false,
           },
           {
             icon: (<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 5h6M9 9h6M9 13h6M7 5h.01M7 9h.01M7 13h.01"/><rect x="4" y="3" width="16" height="18" rx="2"/></svg>),

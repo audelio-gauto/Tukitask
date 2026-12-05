@@ -56,7 +56,12 @@ test('role management, critical queues and existing financial controls remain re
 });
 
 test('active navigation picks the most specific route and supports detail pages', () => {
+  const liveRoutes = links.filter(link => link.href === '/admin/ruta');
+  assert.equal(liveRoutes.length, 1);
+  assert.equal(liveRoutes[0].featured, true);
+  assert.equal(liveRoutes[0].live, true);
   for (const [path, sectionId, href] of [
+    ['/admin/ruta', 'operaciones', '/admin/ruta'],
     ['/admin/vendors/productos/aprobar', 'marketplace', '/admin/vendors/productos'],
     ['/admin/vendors/productos/marcas', 'marketplace', '/admin/vendors/productos/categorias'],
     ['/admin/vendors/configuracion/comisiones', 'marketplace', '/admin/vendors/configuracion/comisiones'],
@@ -130,11 +135,14 @@ test('sidebar renders flat links, search results and critical counts', async () 
     return renderToStaticMarkup(exports.default({ mobileOpen, onClose: () => {} }));
   };
   const counts = { '/admin/vendors/productos': 3 };
+  const defaultMenu = render([null, '', {}, false]);
+  assert.match(defaultMenu, /Rutas en vivo/);
+  assert.match(defaultMenu, /EN VIVO/);
   const menu = render(['marketplace', '', counts, false], true);
   assert.match(menu, /adm-sidebar-open/);
   assert.match(menu, /Productos/);
   assert.match(menu, /3 pendientes/);
-  assert.doesNotMatch(menu, /Rutas en vivo/);
+  assert.match(menu, /Rutas en vivo/);
   const search = render([null, 'negociacion', {}, false]);
   assert.match(search, /Negociaciones/);
   assert.doesNotMatch(search, /Rutas en vivo/);
