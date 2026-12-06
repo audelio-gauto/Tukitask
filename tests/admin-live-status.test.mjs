@@ -15,21 +15,30 @@ async function load(path, mocks = {}) {
 }
 
 const signal = await load('src/app/admin/ruta/liveStatus.ts');
+const constants = await load('src/lib/constants.ts');
 
 async function route(tables, authenticated = true) {
   const calls = [];
   const db = {
+    auth: { admin: { listUsers: async () => ({ data: { users: [] }, error: null }) } },
     from(table) {
       calls.push(table);
       const filters = [];
+      let invalidColumns = false;
       const builder = {
-        select() { return builder; },
+        select(columns) {
+          if (table === 'tecnico_jobs') {
+            const validColumns = ['tecnico_email', 'address', 'lat', 'lng', 'status', 'id'];
+            invalidColumns = columns.split(',').some(column => !validColumns.includes(column.trim()));
+          }
+          return builder;
+        },
         in(column, values) { filters.push(row => values.includes(row[column])); return builder; },
         gte(column, value) { filters.push(row => row[column] >= value); return builder; },
         then(resolve, reject) {
           const value = tables[table];
-          return Promise.resolve(value instanceof Error
-            ? { data: null, error: value }
+          return Promise.resolve((value && !Array.isArray(value)) || invalidColumns
+            ? { data: null, error: invalidColumns ? { message: 'Unknown column' } : value }
             : { data: (value ?? []).filter(row => filters.every(filter => filter(row))), error: null }).then(resolve, reject);
         },
       };
@@ -38,6 +47,7 @@ async function route(tables, authenticated = true) {
   };
   const mocks = {
     '@/app/admin/ruta/liveStatus': signal,
+    '@/lib/constants': constants,
     '@/lib/apiAuth': {
       getAuthAdmin: async () => authenticated ? { email: 'admin@example.test' } : null,
       unauthorized: () => ({ status: 401 }),
@@ -69,7 +79,7 @@ test('admin summary counts active workers and missing GPS without fetching profi
     ],
     driver_locations: [{ driver_email: 'driver@example.test', updated_at: new Date().toISOString() }],
     orders: [{ accepted_by: 'driver@example.test', status: 'accepted' }],
-    tecnico_jobs: [{ tecnico_email: 'tech@example.test', status: 'en_route' }],
+    tecnico_jobs: [{ tecnico_email: 'tech@example.test', status: 'en_camino' }],
   };
   const { GET, calls } = await route(tables);
   const response = await GET(new Request('https://tuki.test/api/admin/ruta/live?summary=1'));
@@ -82,15 +92,67 @@ test('admin summary counts active workers and missing GPS without fetching profi
   assert.equal((await unauthorized.GET(new Request('https://tuki.test/api/admin/ruta/live?summary=1'))).status, 401);
 });
 
+test('summary recognizes existing active driver and technician states', async () => {
+  const driverStatuses = ['accepted', 'awaiting_payment', 'payment_confirmed', 'picking_up', 'at_pickup', 'in_transit', 'returning', 'driver_returning', 'return_delivered', 'return_rejected'];
+  const jobStatuses = ['accepted', 'en_camino', 'llegue', 'en_proceso', 'completion_pending'];
+  const users = [
+    ...driverStatuses.map((status, i) => ({ email: `d${i}@example.test`, role: 'driver' })),
+    ...jobStatuses.map((status, i) => ({ email: `t${i}@example.test`, role: 'tecnico' })),
+    { email: 'finished@example.test', role: 'tecnico' },
+  ];
+  const tables = {
+    users,
+    driver_locations: [],
+    orders: driverStatuses.map((status, i) => ({ accepted_by: `d${i}@example.test`, status })),
+    tecnico_jobs: [
+      ...jobStatuses.map((status, i) => ({ tecnico_email: `t${i}@example.test`, status })),
+      { tecnico_email: 'finished@example.test', status: 'completado' },
+    ],
+  };
+  const { GET } = await route(tables);
+  const response = await GET(new Request('https://tuki.test/api/admin/ruta/live?summary=1'));
+  assert.equal(response.status, 200);
+  assert.equal(response.body.en_route, driverStatuses.length + jobStatuses.length);
+  assert.equal(response.body.no_signal, response.body.en_route);
+});
+
+test('full map returns drivers and technicians with active routes and real job coordinates', async () => {
+  const tables = {
+    users: [
+      { id: 'driver', email: 'driver@example.test', role: 'driver' },
+      { id: 'tech', email: 'tech@example.test', role: 'tecnico' },
+    ],
+    driver_locations: [{ driver_email: 'driver@example.test', lat: -25.3, lng: -57.6, updated_at: new Date().toISOString() }],
+    orders: [{ accepted_by: 'driver@example.test', status: 'at_pickup', pickup_lat: -25.3, pickup_lng: -57.6, pickup_address: 'Origen' }],
+    tecnico_jobs: [{ tecnico_email: 'tech@example.test', status: 'en_proceso', lat: -25.2, lng: -57.5, address: 'Destino' }],
+    driver_profiles: [],
+    tecnico_settings: [],
+  };
+  const { GET } = await route(tables);
+  const response = await GET(new Request('https://tuki.test/api/admin/ruta/live'));
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data.length, 2);
+  const driver = response.body.data.find(user => user.id === 'driver');
+  const technician = response.body.data.find(user => user.id === 'tech');
+  assert.equal(driver.en_route, true);
+  assert.equal(driver.lat, -25.3);
+  assert.equal(technician.en_route, true);
+  assert.equal(technician.job_dest.lat, -25.2);
+  assert.equal(technician.job_dest.lng, -57.5);
+  assert.equal(technician.job_dest.address, 'Destino');
+});
+
 test('summary fails instead of reporting zero when locations or active jobs cannot be loaded', async () => {
   for (const failedTable of ['driver_locations', 'orders', 'tecnico_jobs']) {
     const tables = {
       users: [{ email: 'd@example.test', role: 'driver' }, { email: 't@example.test', role: 'tecnico' }],
       driver_locations: [], orders: [], tecnico_jobs: [],
-      [failedTable]: new Error('database unavailable'),
+      [failedTable]: { message: 'database unavailable', code: '42703' },
     };
     const { GET } = await route(tables);
     const response = await GET(new Request('https://tuki.test/api/admin/ruta/live?summary=1'));
     assert.equal(response.status, 500, failedTable);
+    assert.match(response.body.error, /No se pudieron cargar las rutas/);
+    assert.doesNotMatch(response.body.error, /\[object Object\]/);
   }
 });

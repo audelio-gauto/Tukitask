@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { sbAdmin, getAuthAdmin, unauthorized } from '@/lib/apiAuth';
+import { DRIVER_ACTIVE_STATUSES, JOB_ACTIVE_STATUSES } from '@/lib/constants';
 import { isStaleSignal } from '@/app/admin/ruta/liveStatus';
 
 export const dynamic = 'force-dynamic';
@@ -18,7 +19,7 @@ export async function GET(req: Request) {
       .select('id, email, role')
       .in('role', ['driver', 'tecnico', 'servicio']);
 
-    if (usersErr) return NextResponse.json({ error: usersErr.message }, { status: 500 });
+    if (usersErr) throw usersErr;
     if (!users || users.length === 0) {
       return NextResponse.json(summaryOnly ? { en_route: 0, no_signal: 0 } : { data: [] }, {
         headers: { 'Cache-Control': 'no-store' },
@@ -49,7 +50,7 @@ export async function GET(req: Request) {
         .from('orders')
         .select(summaryOnly ? 'accepted_by' : 'accepted_by, pickup_lat, pickup_lng, delivery_lat, delivery_lng, pickup_address, delivery_address, status, id, is_multi_stop, stop_count, order_stops(sequence, address, lat, lng, status)')
         .in('accepted_by', driverEmails)
-        .in('status', ['accepted', 'picking_up', 'picked_up', 'in_transit']);
+        .in('status', [...DRIVER_ACTIVE_STATUSES, 'at_pickup', 'awaiting_payment', 'payment_confirmed', 'picked_up']);
       if (ordersError) throw ordersError;
       (orders || []).forEach((o: any) => {
         if (o.accepted_by) orderMap.set(o.accepted_by, o);
@@ -60,9 +61,9 @@ export async function GET(req: Request) {
     if (tecnicoEmails.length > 0) {
       const { data: jobs, error: jobsError } = await db
         .from('tecnico_jobs')
-        .select(summaryOnly ? 'tecnico_email' : 'tecnico_email, client_address, client_lat, client_lng, status, id')
+        .select(summaryOnly ? 'tecnico_email' : 'tecnico_email, address, lat, lng, status, id')
         .in('tecnico_email', tecnicoEmails)
-        .in('status', ['accepted', 'en_route', 'arrived', 'in_progress']);
+        .in('status', JOB_ACTIVE_STATUSES);
       if (jobsError) throw jobsError;
       (jobs || []).forEach((j: any) => {
         if (j.tecnico_email) jobMap.set(j.tecnico_email, j);
@@ -146,8 +147,8 @@ export async function GET(req: Request) {
         stop_count:    order?.stop_count ?? null,
         order_stops:   order?.order_stops ?? null,
         // Tecnico destination
-        job_dest:   job && job.client_lat != null
-          ? { lat: job.client_lat, lng: job.client_lng, address: job.client_address }
+        job_dest:   job && job.lat != null && job.lng != null
+          ? { lat: job.lat, lng: job.lng, address: job.address }
           : null,
         // Status
         banned:       banInfo.banned     ?? false,
@@ -159,6 +160,6 @@ export async function GET(req: Request) {
     return NextResponse.json({ data });
   } catch (err) {
     console.error('[admin/ruta/live]', err);
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return NextResponse.json({ error: 'No se pudieron cargar las rutas. Intentá nuevamente.' }, { status: 500 });
   }
 }
