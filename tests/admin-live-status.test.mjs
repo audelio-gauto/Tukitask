@@ -70,6 +70,17 @@ test('GPS signal uses the same ten-minute boundary as the route screen', () => {
   assert.equal(signal.isStaleSignal({ online: false, updated_at: null }, now), false);
 });
 
+test('route attention and data freshness distinguish missing signal from stale page data', () => {
+  const now = Date.now();
+  assert.equal(signal.needsRouteAttention({ online: true, en_route: true, updated_at: null }, now), true);
+  assert.equal(signal.needsRouteAttention({ online: true, en_route: false, updated_at: null }, now), false);
+  assert.equal(signal.needsRouteAttention({ online: true, en_route: true, updated_at: new Date(now - 600000).toISOString() }, now), false);
+  assert.equal(signal.needsRouteAttention({ online: true, en_route: true, updated_at: new Date(now - 600001).toISOString() }, now), true);
+  assert.equal(signal.isLiveDataStale(null, now), false);
+  assert.equal(signal.isLiveDataStale(now - 90000, now), false);
+  assert.equal(signal.isLiveDataStale(now - 90001, now), true);
+});
+
 test('admin summary counts active workers and missing GPS without fetching profiles', async () => {
   const tables = {
     users: [
@@ -135,11 +146,26 @@ test('full map returns drivers and technicians with active routes and real job c
   const driver = response.body.data.find(user => user.id === 'driver');
   const technician = response.body.data.find(user => user.id === 'tech');
   assert.equal(driver.en_route, true);
+  assert.equal(driver.route_status, 'at_pickup');
+  assert.equal(driver.pickup_address, 'Origen');
   assert.equal(driver.lat, -25.3);
   assert.equal(technician.en_route, true);
+  assert.equal(technician.route_status, 'en_proceso');
   assert.equal(technician.job_dest.lat, -25.2);
   assert.equal(technician.job_dest.lng, -57.5);
   assert.equal(technician.job_dest.address, 'Destino');
+  assert.equal(technician.delivery_address, 'Destino');
+});
+
+test('addresses remain available when a route has no coordinates', async () => {
+  const { GET } = await route({
+    users: [{ id: 'tech', email: 'tech@example.test', role: 'tecnico' }],
+    tecnico_jobs: [{ tecnico_email: 'tech@example.test', status: 'accepted', lat: null, lng: null, address: 'Dirección sin GPS' }],
+  });
+  const response = await GET(new Request('https://tuki.test/api/admin/ruta/live'));
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data[0].job_dest, null);
+  assert.equal(response.body.data[0].delivery_address, 'Dirección sin GPS');
 });
 
 test('summary fails instead of reporting zero when locations or active jobs cannot be loaded', async () => {

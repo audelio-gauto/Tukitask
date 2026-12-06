@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import Image from 'next/image';
 import { Icon } from '@/components/Icon';
-import { isStaleSignal as isStale } from './liveStatus';
+import { isStaleSignal as isStale, needsRouteAttention, isLiveDataStale } from './liveStatus';
+import 'leaflet/dist/leaflet.css';
+import 'leaflet.markercluster/dist/MarkerCluster.css';
 
 // Leaflet — no WebGL required, works in all browsers
 const DEFAULT_CENTER: [number, number] = [-25.2637, -57.5759]; // [lat, lng] Asunción
@@ -46,12 +48,15 @@ interface LiveUser {
   updated_at: string | null;
   online: boolean;
   en_route: boolean;
+  route_status: string | null;
+  pickup_address: string | null;
+  delivery_address: string | null;
   pickup: { lat: number; lng: number; address: string } | null;
   delivery: { lat: number; lng: number; address: string } | null;
   job_dest: { lat: number; lng: number; address: string } | null;
   is_multi_stop: boolean;
   stop_count: number | null;
-  order_stops: { sequence: number; address: string; lat: number; lng: number; status: string }[] | null;
+  order_stops: { sequence: number; address: string; lat: number | null; lng: number | null; status: string }[] | null;
   banned: boolean;
   banned_until: string | null;
   suspended: boolean;
@@ -65,6 +70,7 @@ interface CachedRoute {
   signature: string;
   coords: Array<[number, number]>;
   routed: boolean;
+  settled: boolean;
   revision: number;
 }
 
@@ -94,6 +100,20 @@ function timeAgo(iso: string | null) {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   return `${Math.floor(s / 3600)}h`;
 }
+
+function signalTime(iso: string | null) {
+  if (!iso || !Number.isFinite(new Date(iso).getTime())) return 'Sin datos GPS';
+  return `${new Date(iso).toLocaleString('es-PY')} · hace ${timeAgo(iso)}`;
+}
+
+const ROUTE_STATUS_LABELS: Record<string, string> = {
+  accepted: 'Aceptado', awaiting_payment: 'Esperando pago', payment_confirmed: 'Pago confirmado',
+  picking_up: 'Recogiendo', at_pickup: 'En recogida', picked_up: 'Recogido',
+  in_transit: 'En tránsito', returning: 'En devolución', driver_returning: 'En devolución',
+  return_delivered: 'Devolución entregada', return_rejected: 'Devolución rechazada',
+  en_camino: 'En camino', llegue: 'Llegó', en_proceso: 'En proceso',
+  completion_pending: 'Esperando cierre',
+};
 
 function initials(name: string) {
   return name.split(' ').slice(0, 2).map(w => w[0]?.toUpperCase() ?? '').join('');
@@ -150,34 +170,55 @@ function exportCSV(users: LiveUser[]) {
 
 export default function RutaPage() {
   const mapRef = useRef<HTMLDivElement>(null);
+  const selectedCardRef = useRef<HTMLDivElement>(null);
   const mapInst = useRef<import('leaflet').Map | null>(null);
   const tileLayerRef = useRef<import('leaflet').TileLayer | null>(null);
   const markersRef = useRef<Map<string, import('leaflet').Marker>>(new Map());
+  const clusterRef = useRef<import('leaflet').MarkerClusterGroup | null>(null);
   const linesRef = useRef<import('leaflet').Layer[]>([]);
   const initRef = useRef(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const leafletRef = useRef<typeof import('leaflet') | null>(null);
   const routeCacheRef = useRef<Map<string, CachedRoute>>(new Map());
+  const mapRevisionRef = useRef(0);
+  const requestRef = useRef<Promise<LiveUser[] | null> | null>(null);
 
   const [users, setUsers] = useState<LiveUser[]>([]);
-  const [filtered, setFiltered] = useState<LiveUser[]>([]);
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'driver' | 'tecnico'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline' | 'en_route'>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [mapError, setMapError] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmDialog | null>(null);
   const [actioning, setActioning] = useState(false);
   const [actionSuccess, setActionSuccess] = useState('');
   const [mapReady, setMapReady] = useState(false);
   const [mapStyle, setMapStyle] = useState<MapStyle>('Map');
-  const [stats, setStats] = useState({ total: 0, online: 0, en_route: 0, free: 0, no_signal: 0, drivers: 0, tecnicos: 0 });
   const [refreshInterval, setRefreshInterval] = useState<Interval>(15);
   const [panelOpen, setPanelOpen] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [secondsAgo, setSecondsAgo] = useState(0);
   const selected = users.find(user => user.id === selectedId) ?? null;
+  const dataStale = isLiveDataStale(lastUpdated?.getTime() ?? null, lastUpdated ? lastUpdated.getTime() + secondsAgo * 1000 : Date.now());
+  const signalClock = Math.floor(secondsAgo / 30);
+  const stats = useMemo(() => {
+    const now = lastUpdated ? lastUpdated.getTime() + signalClock * 30000 : Date.now();
+    return {
+      total: users.length,
+      en_route: users.filter(u => u.en_route).length,
+      free: users.filter(u => u.online && !u.en_route).length,
+      no_signal: users.filter(u => isStale(u, now)).length,
+      drivers: users.filter(u => u.role === 'driver' && u.online).length,
+      tecnicos: users.filter(u => u.role === 'tecnico' && u.online).length,
+    };
+  }, [users, lastUpdated, signalClock]);
+
+  useEffect(() => {
+    if (selectedId && panelOpen) selectedCardRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [selectedId, panelOpen]);
 
   // ── Auth token ──────────────────────────────────────────────────────────────
 
@@ -200,35 +241,48 @@ export default function RutaPage() {
   // ── Fetch live data ─────────────────────────────────────────────────────────
 
   const fetchLive = useCallback(async () => {
-    setLoading(true);
-    try {
-      const token = await getToken();
-      const res = await fetch('/api/admin/ruta/live', {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: 'no-store',
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || 'Error');
-      const data: LiveUser[] = json.data || [];
-      setUsers(data);
-      setLastUpdated(new Date());
-      setStats({
-        total: data.length,
-        online: data.filter(u => u.online).length,
-        en_route: data.filter(u => u.en_route).length,
-        free: data.filter(u => u.online && !u.en_route).length,
-        no_signal: data.filter(isStale).length,
-        drivers: data.filter(u => u.role === 'driver' && u.online).length,
-        tecnicos: data.filter(u => u.role === 'tecnico' && u.online).length,
-      });
-      setError('');
-      return data;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      return null;
-    } finally {
-      setLoading(false);
-    }
+    if (requestRef.current) return requestRef.current;
+    const request = (async () => {
+      setLoading(true);
+      const controller = new AbortController();
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const requestData = (async () => {
+          const token = await getToken();
+          if (controller.signal.aborted) throw new Error('La actualización tardó demasiado.');
+          const res = await fetch('/api/admin/ruta/live', {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          const json = await res.json();
+          if (!res.ok) throw new Error(typeof json?.error === 'string' ? json.error : 'No se pudieron cargar las rutas.');
+          if (!Array.isArray(json?.data)) throw new Error('La respuesta de rutas no es válida.');
+          return json.data as LiveUser[];
+        })();
+        const timedOut = new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => {
+            controller.abort();
+            reject(new Error('La actualización tardó demasiado.'));
+          }, 15000);
+        });
+        const data = await Promise.race([requestData, timedOut]);
+        setUsers(data);
+        setLastUpdated(new Date());
+        setError('');
+        return data;
+      } catch (err) {
+        console.error('[admin/ruta] No se pudieron actualizar las rutas:', err);
+        setError(controller.signal.aborted ? 'La actualización tardó demasiado.' : err instanceof Error ? err.message : 'No se pudieron actualizar las rutas.');
+        return null;
+      } finally {
+        clearTimeout(timeout);
+        setLoading(false);
+        requestRef.current = null;
+      }
+    })();
+    requestRef.current = request;
+    return request;
   }, [getToken]);
 
   // ── Map init (Leaflet — no WebGL) ───────────────────────────────────────────
@@ -239,18 +293,11 @@ export default function RutaPage() {
     let mounted = true;
     let resizeObserver: ResizeObserver | null = null;
     const markers = markersRef.current;
+    const mapRevision = mapRevisionRef;
 
     (async () => {
-      // Load Leaflet CSS
-      if (!document.getElementById('leaflet-css')) {
-        const link = document.createElement('link');
-        link.id = 'leaflet-css';
-        link.rel = 'stylesheet';
-        link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-        document.head.appendChild(link);
-      }
-
       const L = (await import('leaflet')).default;
+      await import('leaflet.markercluster');
       leafletRef.current = L;
 
       // Fix default icon paths broken by bundlers
@@ -278,19 +325,33 @@ export default function RutaPage() {
       tileLayerRef.current = tile;
 
       mapInst.current = map;
+      clusterRef.current = L.markerClusterGroup({
+        showCoverageOnHover: false,
+        maxClusterRadius: 55,
+        iconCreateFunction: cluster => L.divIcon({
+          className: '',
+          html: `<div style="width:42px;height:42px;border-radius:50%;background:#0f766e;color:white;border:3px solid white;box-shadow:0 3px 12px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font-weight:800;">${cluster.getChildCount()}</div>`,
+          iconSize: [42, 42],
+        }),
+      }).addTo(map);
 
       // Resize on container size change
       resizeObserver = new ResizeObserver(() => map.invalidateSize());
       resizeObserver.observe(mapRef.current);
 
       if (mounted) setMapReady(true);
-    })();
+    })().catch(err => {
+      console.error('[admin/ruta] No se pudo iniciar el mapa:', err);
+      if (mounted) setMapError('No se pudo cargar el mapa. Recargá la página para intentar nuevamente.');
+    });
 
     return () => {
       mounted = false;
       resizeObserver?.disconnect();
       mapInst.current?.remove();
       mapInst.current = null;
+      clusterRef.current = null;
+      mapRevision.current++;
       initRef.current = false;
       markers.clear();
       linesRef.current = [];
@@ -307,14 +368,16 @@ export default function RutaPage() {
     const tile = L.tileLayer(TILES[mapStyle].url, { attribution: TILES[mapStyle].attr, maxZoom: 19 });
     tile.addTo(map);
     tileLayerRef.current = tile;
-  }, [mapStyle]);
+  }, [mapStyle, mapReady]);
 
   // ── Update map markers ──────────────────────────────────────────────────────
 
   const updateMapMarkers = useCallback((data: LiveUser[]) => {
     const map = mapInst.current;
     const L = leafletRef.current;
-    if (!map || !L) return;
+    const cluster = clusterRef.current;
+    if (!map || !L || !cluster) return;
+    const mapRevision = ++mapRevisionRef.current;
 
     // Clear route lines
     linesRef.current.forEach(l => map.removeLayer(l));
@@ -329,12 +392,13 @@ export default function RutaPage() {
       const color = effectiveColor(u);
       const stale = isStale(u);
       const inits = escapeHtml(initials(u.name) || (u.role === 'driver' ? 'D' : 'T'));
+      const roleCode = u.role === 'driver' ? 'D' : 'T';
 
       const icon = L.divIcon({
         className: '',
         html: `<div style="position:relative;width:38px;">
           <div style="
-            width:38px;height:38px;border-radius:50%;
+            width:38px;height:38px;border-radius:${u.role === 'driver' ? '50%' : '10px'};
             background:${color};color:#fff;
             display:flex;align-items:center;justify-content:center;
             font-weight:800;font-size:13px;
@@ -343,6 +407,7 @@ export default function RutaPage() {
             cursor:pointer;
             opacity:${stale ? '0.7' : '1'};
           ">${inits}</div>
+          <div style="position:absolute;bottom:8px;right:-5px;background:#1e293b;color:#fff;border:1px solid white;border-radius:4px;padding:0 3px;font-size:9px;font-weight:800;">${roleCode}</div>
           ${stale ? '<div style="position:absolute;top:-3px;right:-3px;width:11px;height:11px;background:#f59e0b;border-radius:50%;border:2px solid #fff;"></div>' : ''}
           <div style="
             width:0;height:0;border-left:5px solid transparent;
@@ -372,14 +437,14 @@ export default function RutaPage() {
         m.setLatLng([u.lat, u.lng]);
         m.setIcon(icon);
         m.off('click');
-        m.on('click', () => setSelectedId(u.id));
+        m.on('click', () => { setSelectedId(u.id); setPanelOpen(true); });
         m.unbindPopup();
         m.bindPopup(popupHtml, { maxWidth: 230 });
       } else {
         const m = L.marker([u.lat, u.lng], { icon })
-          .addTo(map)
           .bindPopup(popupHtml, { maxWidth: 230 })
-          .on('click', () => setSelectedId(u.id));
+          .on('click', () => { setSelectedId(u.id); setPanelOpen(true); });
+        cluster.addLayer(m);
         markersRef.current.set(u.id, m);
       }
 
@@ -389,18 +454,21 @@ export default function RutaPage() {
         if (dest) {
           const prev = routeCacheRef.current.get(u.id);
           const pendingStops = (u.order_stops || [])
-            .filter((s) => s.status === 'pending')
+            .filter((s): s is typeof s & { lat: number; lng: number } =>
+              s.status === 'pending' && s.lat != null && s.lng != null)
             .sort((a, b) => a.sequence - b.sequence);
+          const missingStops = (u.order_stops || []).some(s => s.status === 'pending' && (s.lat == null || s.lng == null));
           const routeWaypoints: Array<{ lat: number; lng: number }> = [
             { lat: u.lat, lng: u.lng },
             ...pendingStops.map(s => ({ lat: s.lat, lng: s.lng })),
             { lat: dest.lat, lng: dest.lng },
           ];
-          const routeSignature = JSON.stringify(routeWaypoints.slice(1));
+          const routeSignature = JSON.stringify([routeWaypoints.slice(1), missingStops]);
           const currentPosition = { lat: u.lat, lng: u.lng };
           const moved = !prev
             || prev.signature !== routeSignature
-            || haversineM(prev.position, currentPosition) > ROUTE_MOVED_THRESHOLD_M;
+            || haversineM(prev.position, currentPosition) > ROUTE_MOVED_THRESHOLD_M
+            || !prev.settled;
           const routeRevision = moved ? (prev?.revision ?? 0) + 1 : prev.revision;
           if (moved) {
             routeCacheRef.current.set(u.id, {
@@ -408,6 +476,7 @@ export default function RutaPage() {
               signature: routeSignature,
               coords: routeWaypoints.map(point => [point.lat, point.lng]),
               routed: false,
+              settled: false,
               revision: routeRevision,
             });
           }
@@ -461,7 +530,7 @@ export default function RutaPage() {
             try {
               const token = await getToken();
               const segmentCoords: Array<[number, number]> = [];
-              let apiSuccess = false;
+              let apiSuccess = !missingStops;
 
               for (let i = 0; i < routeWaypoints.length - 1; i++) {
                 try {
@@ -476,21 +545,24 @@ export default function RutaPage() {
                     const pts: Array<[number, number]> = json.coords.map((c: { lat: number; lng: number }) => [c.lat, c.lng] as [number, number]);
                     if (segmentCoords.length > 0) pts.shift(); // avoid duplicate junction point
                     segmentCoords.push(...pts);
-                    apiSuccess = true;
                   } else {
+                    apiSuccess = false;
                     if (segmentCoords.length === 0) segmentCoords.push([routeWaypoints[i].lat, routeWaypoints[i].lng]);
                     segmentCoords.push([routeWaypoints[i + 1].lat, routeWaypoints[i + 1].lng]);
                   }
-                } catch {
+                } catch (err) {
+                  console.error('[admin/ruta] No se pudo calcular un tramo:', err);
+                  apiSuccess = false;
                   if (segmentCoords.length === 0) segmentCoords.push([routeWaypoints[i].lat, routeWaypoints[i].lng]);
                   segmentCoords.push([routeWaypoints[i + 1].lat, routeWaypoints[i + 1].lng]);
                 }
               }
 
               const latestRoute = routeCacheRef.current.get(u.id);
-              if (segmentCoords.length > 1 && latestRoute?.revision === routeRevision && mapInst.current) {
+              if (segmentCoords.length > 1 && latestRoute?.revision === routeRevision && mapRevisionRef.current === mapRevision && mapInst.current) {
                 latestRoute.coords = segmentCoords;
                 latestRoute.routed = apiSuccess;
+                latestRoute.settled = true;
                 const previousLine = fallbackLine;
                 if (previousLine && mapInst.current.hasLayer(previousLine)) mapInst.current.removeLayer(previousLine);
                 const polyline = L.polyline(segmentCoords, {
@@ -503,14 +575,18 @@ export default function RutaPage() {
                 }).addTo(mapInst.current);
                 linesRef.current.push(polyline);
               }
-            } catch {
+            } catch (err) {
+              console.error('[admin/ruta] No se pudo calcular el recorrido:', err);
               const latestRoute = routeCacheRef.current.get(u.id);
-              if (latestRoute?.revision === routeRevision && mapInst.current && !fallbackLine) {
-                const fallback = L.polyline(
-                  routeWaypoints.map(w => [w.lat, w.lng] as [number, number]),
-                  { color, weight: 2, dashArray: '6 4', opacity: 0.7 }
-                ).addTo(mapInst.current);
-                linesRef.current.push(fallback);
+              if (latestRoute?.revision === routeRevision && mapRevisionRef.current === mapRevision && mapInst.current) {
+                latestRoute.settled = true;
+                if (!fallbackLine) {
+                  const fallback = L.polyline(
+                    routeWaypoints.map(w => [w.lat, w.lng] as [number, number]),
+                    { color, weight: 2, dashArray: '6 4', opacity: 0.7 }
+                  ).addTo(mapInst.current);
+                  linesRef.current.push(fallback);
+                }
               }
             }
           })();
@@ -523,31 +599,14 @@ export default function RutaPage() {
 
     // Remove stale markers
     markersRef.current.forEach((m, id) => {
-      if (!seen.has(id)) { map.removeLayer(m); markersRef.current.delete(id); routeCacheRef.current.delete(id); }
+      if (!seen.has(id)) { cluster.removeLayer(m); markersRef.current.delete(id); routeCacheRef.current.delete(id); }
     });
   }, [getToken]);
 
-  // ── Polling ─────────────────────────────────────────────────────────────────
-
-  useEffect(() => {
-    const run = async () => {
-      const data = await fetchLive();
-      if (data && mapReady) updateMapMarkers(data);
-    };
-    run();
-    intervalRef.current = setInterval(run, refreshInterval * 1000);
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapReady, refreshInterval]);
-
-  useEffect(() => {
-    if (mapReady && users.length) updateMapMarkers(users);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [users, mapReady]);
-
   // ── Filter ──────────────────────────────────────────────────────────────────
 
-  useEffect(() => {
+  const filtered = useMemo(() => {
+    const now = lastUpdated ? lastUpdated.getTime() + signalClock * 30000 : Date.now();
     let list = users;
     if (search.trim()) {
       const q = search.toLocaleLowerCase('es-PY');
@@ -556,24 +615,44 @@ export default function RutaPage() {
         u.name,
         u.role === 'driver' ? 'conductor' : 'tecnico técnico',
         u.transport_mode ?? '',
-        isStale(u) ? 'sin señal' : statusLabel(u).text,
+        isStale(u, now) ? 'sin señal' : statusLabel(u).text,
       ].join(' ').toLocaleLowerCase('es-PY').includes(q));
     }
     if (roleFilter !== 'all') list = list.filter(u => u.role === roleFilter);
     if (statusFilter === 'online') list = list.filter(u => u.online);
     if (statusFilter === 'offline') list = list.filter(u => !u.online);
     if (statusFilter === 'en_route') list = list.filter(u => u.en_route);
-    setFiltered(list);
-  }, [users, search, roleFilter, statusFilter]);
+    return [...list].sort((a, b) => Number(needsRouteAttention(b, now)) - Number(needsRouteAttention(a, now)));
+  }, [users, search, roleFilter, statusFilter, lastUpdated, signalClock]);
+
+  const attention = filtered.filter(user => needsRouteAttention(user));
+
+  // ── Polling ─────────────────────────────────────────────────────────────────
+
+  useEffect(() => {
+    void fetchLive();
+    intervalRef.current = setInterval(() => { void fetchLive(); }, refreshInterval * 1000);
+    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
+  }, [fetchLive, refreshInterval]);
+
+  useEffect(() => {
+    if (mapReady) updateMapMarkers(filtered);
+  }, [filtered, mapReady, updateMapMarkers]);
 
   // ── Focus user on map ───────────────────────────────────────────────────────
 
   const focusUser = useCallback((u: LiveUser) => {
     setSelectedId(u.id);
     if (mapInst.current && u.lat != null && u.lng != null) {
-      mapInst.current.flyTo([u.lat, u.lng], 15, { duration: 0.8 });
       const marker = markersRef.current.get(u.id);
-      if (marker) setTimeout(() => marker.openPopup(), 850);
+      const cluster = clusterRef.current;
+      if (marker && cluster) {
+        cluster.zoomToShowLayer(marker, () => {
+          if (clusterRef.current !== cluster || !cluster.hasLayer(marker)) return;
+          mapInst.current?.panTo(marker.getLatLng());
+          marker.openPopup();
+        });
+      }
     }
   }, []);
 
@@ -592,16 +671,15 @@ export default function RutaPage() {
       if (!res.ok) throw new Error(json?.error || 'Error');
       setActionSuccess(`${c.user.name}: ${c.action === 'suspend' ? 'Suspendido' : c.action === 'block' ? 'Bloqueado' : 'Reactivado'}`);
       setTimeout(() => setActionSuccess(''), 3000);
-      const data = await fetchLive();
-      if (data && mapReady) updateMapMarkers(data);
+      await fetchLive();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setTimeout(() => setError(''), 4000);
+      setActionError(err instanceof Error ? err.message : 'No se pudo completar la acción.');
+      setTimeout(() => setActionError(''), 4000);
     } finally {
       setActioning(false);
       setConfirm(null);
     }
-  }, [getToken, fetchLive, mapReady, updateMapMarkers]);
+  }, [getToken, fetchLive]);
 
   // ─── Render ──────────────────────────────────────────────────────────────────
 
@@ -649,17 +727,27 @@ export default function RutaPage() {
 
           {/* Refresh button */}
           <button
-            onClick={() => fetchLive().then(d => { if (d && mapReady) updateMapMarkers(d); })}
+            onClick={() => { void fetchLive(); }}
+            disabled={loading}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/50 hover:text-white text-xs font-semibold transition-colors"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
             </svg>
             {loading ? 'Actualizando…' : 'Actualizar'}
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span className={`w-1.5 h-1.5 rounded-full ${error || dataStale ? 'bg-amber-400' : 'bg-emerald-400'}`} />
           </button>
         </div>
       </div>
+
+      {(error || dataStale || mapError) && (
+        <div role="alert" className="mb-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-2 text-xs text-amber-200">
+          {mapError && <p>{mapError}</p>}
+          {error && <p>No se pudo actualizar: {error} {lastUpdated ? 'Se muestran los últimos datos recibidos.' : 'Todavía no hay datos disponibles.'}</p>}
+          {dataStale && <p>Datos desactualizados. Última actualización: {lastUpdated?.toLocaleString('es-PY')}.</p>}
+        </div>
+      )}
+      {actionError && <div role="alert" className="mb-3 rounded-xl border border-red-400/30 bg-red-400/10 px-4 py-2 text-xs text-red-300">{actionError}</div>}
 
       {/* ── Main area ── */}
       <div className="flex flex-1 flex-col lg:flex-row gap-3 lg:gap-4 min-h-0">
@@ -692,7 +780,7 @@ export default function RutaPage() {
             <div className="absolute top-3 left-3 z-[1000] flex gap-2">
               <button
                 onClick={() => {
-                  const pts = users.filter(u => u.lat != null && u.lng != null);
+                  const pts = filtered.filter(u => u.lat != null && u.lng != null);
                   if (pts.length && mapInst.current && leafletRef.current) {
                     const L = leafletRef.current;
                     mapInst.current.fitBounds(
@@ -701,7 +789,7 @@ export default function RutaPage() {
                     );
                   }
                 }}
-                title="Centrar todos los conductores"
+                title="Centrar resultados visibles"
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-black/60 text-white/80 hover:bg-black/80 border border-white/20 backdrop-blur-md shadow-lg transition-colors"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -720,6 +808,12 @@ export default function RutaPage() {
               </button>
             </div>
 
+            <div className="absolute bottom-24 left-3 z-[1000] rounded-xl bg-black/75 px-3 py-2 text-[10px] text-white/90 shadow-lg">
+              <p><strong>D</strong> conductor · <strong>T</strong> técnico</p>
+              <p>Gris / borde ámbar: señal antigua</p>
+              <p>Línea punteada: recorrido aproximado</p>
+            </div>
+
             {/* Stats overlay — bottom center inside map */}
             <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[1000]">
               <div className="flex items-center gap-3 sm:gap-5 bg-white/92 backdrop-blur-md rounded-2xl px-3 sm:px-6 py-2.5 sm:py-3 shadow-xl border border-white/50 flex-wrap justify-center">
@@ -732,7 +826,7 @@ export default function RutaPage() {
                   { value: stats.tecnicos, label: 'TÉCNICOS', color: '#a78bfa' },
                 ].map(s => (
                   <div key={s.label} className="text-center min-w-[44px]">
-                    <div className="text-xl font-black leading-none" style={{ color: s.color }}>{s.value}</div>
+                    <div className="text-xl font-black leading-none" style={{ color: s.color }}>{lastUpdated ? s.value : '—'}</div>
                     <div className="text-[9px] font-bold text-gray-500 tracking-widest mt-1">{s.label}</div>
                   </div>
                 ))}
@@ -740,7 +834,7 @@ export default function RutaPage() {
             </div>
 
             {/* Spinner */}
-            {!mapReady && (
+            {!mapReady && !mapError && (
               <div className="absolute inset-0 flex items-center justify-center bg-gray-100 z-[999]">
                 <div className="w-8 h-8 border-3 border-emerald-400/30 border-t-emerald-400 rounded-full animate-spin" />
               </div>
@@ -797,18 +891,21 @@ export default function RutaPage() {
             </div>
             <div className="flex items-center justify-between px-0.5">
               <span className="text-white/25 text-xs">{filtered.length} de {users.length}</span>
-              <span className="flex items-center gap-1 text-xs text-emerald-400">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                En vivo · {refreshInterval}s
+              <span className={`flex items-center gap-1 text-xs ${error || dataStale ? 'text-amber-300' : 'text-emerald-400'}`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${error || dataStale ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+                {error ? 'Sin actualización' : dataStale ? 'Datos desactualizados' : lastUpdated ? `En vivo · ${refreshInterval}s` : 'Conectando…'}
               </span>
             </div>
+            {attention.length > 0 && (
+              <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+                <p className="font-bold">Atención prioritaria · {attention.length}</p>
+                <p className="mt-1">En ruta sin señal reciente. Aparecen primero en la lista.</p>
+              </div>
+            )}
           </div>
 
           {/* Driver cards list */}
           <div className="flex-1 overflow-y-auto space-y-2">
-            {error && (
-              <div className="rounded-xl bg-red-500/10 border border-red-500/20 px-3 py-2.5 text-xs text-red-400">{error}</div>
-            )}
             {loading && !users.length && Array.from({ length: 3 }).map((_, i) => (
               <div key={i} className="h-16 rounded-xl bg-white/5 animate-pulse" />
             ))}
@@ -820,14 +917,14 @@ export default function RutaPage() {
               return (
                 <div
                   key={u.id}
-                  onClick={() => focusUser(u)}
+                  ref={isSelected ? selectedCardRef : undefined}
                   className={`rounded-xl border cursor-pointer transition-all ${
                     isSelected
                       ? 'border-emerald-400/40 bg-emerald-400/5 shadow-lg'
                       : 'border-white/8 bg-white/3 hover:bg-white/6 hover:border-white/15'
                   }`}
                 >
-                  <div className="flex items-center gap-3 p-3">
+                  <button type="button" onClick={() => focusUser(u)} aria-expanded={isSelected} className="flex w-full items-center gap-3 p-3 text-left">
                     {/* Avatar */}
                     <div className="relative flex-shrink-0">
                       {u.profile_photo ? (
@@ -880,35 +977,32 @@ export default function RutaPage() {
 
                     {/* Toggle (visual indicator) */}
                     <div className="flex-shrink-0">
-                      <div
-                        className="w-9 h-5 rounded-full relative transition-colors"
-                        style={{ background: u.online ? '#22c55e' : '#374151' }}
-                      >
-                        <div
-                          className="absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all"
-                          style={{ left: u.online ? '18px' : '2px' }}
-                        />
-                      </div>
+                      {needsRouteAttention(u) && <span className="text-[10px] font-bold text-amber-300">Atención</span>}
                     </div>
-                  </div>
+                  </button>
 
                   {/* Expanded: route + action buttons */}
                   {isSelected && (
                     <div className="px-3 pb-3 border-t border-white/8 mt-0 pt-3">
+                      {u.en_route && (
+                        <p className="mb-2 text-xs text-white/70">
+                          Estado: {u.route_status ? ROUTE_STATUS_LABELS[u.route_status] ?? u.route_status.replaceAll('_', ' ') : 'En ruta'}
+                        </p>
+                      )}
                       {/* Route A→B */}
                       {u.en_route && (
                         <div className="space-y-1.5 mb-3">
-                          {u.pickup && (
+                          {(u.pickup_address || u.pickup) && (
                             <div className="flex items-start gap-2 text-xs">
                               <span className="w-5 h-5 rounded-md bg-yellow-500/20 text-yellow-400 flex items-center justify-center font-bold flex-shrink-0 text-[10px]">A</span>
-                              <span className="text-white/45 leading-tight truncate">{u.pickup.address || `${u.pickup.lat.toFixed(4)}, ${u.pickup.lng.toFixed(4)}`}</span>
+                              <span className="text-white/65 leading-tight break-words">Origen: {u.pickup_address || u.pickup?.address || (u.pickup ? `${u.pickup.lat.toFixed(4)}, ${u.pickup.lng.toFixed(4)}` : 'No disponible')}</span>
                             </div>
                           )}
-                          {(u.delivery || u.job_dest) && (
+                          {(u.delivery_address || u.delivery || u.job_dest) && (
                             <div className="flex items-start gap-2 text-xs">
                               <span className="w-5 h-5 rounded-md bg-red-500/20 text-red-400 flex items-center justify-center font-bold flex-shrink-0 text-[10px]">B</span>
-                              <span className="text-white/45 leading-tight truncate">
-                                {(u.delivery || u.job_dest)?.address || `${(u.delivery || u.job_dest)?.lat.toFixed(4)}, ${(u.delivery || u.job_dest)?.lng.toFixed(4)}`}
+                              <span className="text-white/65 leading-tight break-words">
+                                Destino: {u.delivery_address || (u.delivery || u.job_dest)?.address || `${(u.delivery || u.job_dest)?.lat.toFixed(4)}, ${(u.delivery || u.job_dest)?.lng.toFixed(4)}`}
                               </span>
                             </div>
                           )}
@@ -917,13 +1011,16 @@ export default function RutaPage() {
                               <p className="text-[10px] uppercase tracking-wide text-white/35">Paradas del recorrido</p>
                               {[...u.order_stops].sort((a, b) => a.sequence - b.sequence).map(stop => (
                                 <div key={stop.sequence} className="flex items-center justify-between gap-2 text-[11px]">
-                                  <span className="min-w-0 truncate text-white/55">P{stop.sequence} · {stop.address || `${stop.lat.toFixed(4)}, ${stop.lng.toFixed(4)}`}</span>
+                                  <span className="min-w-0 break-words text-white/55">P{stop.sequence} · {stop.address || (stop.lat != null && stop.lng != null ? `${stop.lat.toFixed(4)}, ${stop.lng.toFixed(4)}` : 'Dirección no disponible')}</span>
                                   <span className={stop.status === 'pending' ? 'shrink-0 text-amber-300' : 'shrink-0 text-emerald-300'}>
-                                    {stop.status === 'pending' ? 'Pendiente' : stop.status === 'completed' ? 'Completada' : stop.status}
+                                    {stop.status === 'pending' ? 'Pendiente' : stop.status === 'delivered' || stop.status === 'completed' ? 'Completada' : stop.status === 'failed' ? 'Fallida' : stop.status}
                                   </span>
                                 </div>
                               ))}
                             </div>
+                          )}
+                          {u.order_stops?.some(stop => stop.status === 'pending' && (stop.lat == null || stop.lng == null)) && (
+                            <p className="text-[11px] text-amber-300">Hay paradas pendientes sin coordenadas; el mapa no puede trazarlas.</p>
                           )}
                         </div>
                       )}
@@ -932,7 +1029,7 @@ export default function RutaPage() {
                         <div>
                           <p className="text-[9px] uppercase tracking-wide text-white/30">Última señal</p>
                           <p className={`mt-0.5 text-[11px] font-semibold ${stale ? 'text-amber-300' : 'text-white/70'}`}>
-                            {u.updated_at ? `Hace ${timeAgo(u.updated_at)}` : 'Sin datos GPS'}
+                            {signalTime(u.updated_at)}
                           </p>
                         </div>
                         <div>
@@ -942,6 +1039,14 @@ export default function RutaPage() {
                           </p>
                         </div>
                       </div>
+
+                      <button
+                        onClick={e => { e.stopPropagation(); focusUser(u); }}
+                        disabled={u.lat == null || u.lng == null}
+                        className="mb-3 w-full rounded-lg border border-white/15 py-1.5 text-xs font-semibold text-white/80 hover:bg-white/10 disabled:opacity-40"
+                      >
+                        {u.lat == null || u.lng == null ? 'Ubicación no disponible' : 'Centrar en el mapa'}
+                      </button>
 
                       {/* Action buttons */}
                       <div className="flex gap-2">

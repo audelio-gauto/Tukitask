@@ -136,11 +136,14 @@ export async function GET(req: Request) {
         updated_at: loc?.updated_at ?? null,
         online:     !!loc || !!(order || job),
         en_route:   !!(order || job),
+        route_status: order?.status ?? job?.status ?? null,
         // Route A → stops → B for driver
-        pickup:      order && order.pickup_lat != null
+        pickup_address: order?.pickup_address ?? null,
+        delivery_address: order?.delivery_address ?? job?.address ?? null,
+        pickup:      order && order.pickup_lat != null && order.pickup_lng != null
           ? { lat: order.pickup_lat, lng: order.pickup_lng, address: order.pickup_address }
           : null,
-        delivery:    order && order.delivery_lat != null
+        delivery:    order && order.delivery_lat != null && order.delivery_lng != null
           ? { lat: order.delivery_lat, lng: order.delivery_lng, address: order.delivery_address }
           : null,
         is_multi_stop: order?.is_multi_stop ?? false,
