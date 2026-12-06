@@ -42,6 +42,14 @@ vendedor envía un producto para revisión o cuando se solicita una recarga de
 billetera, el panel recibe una notificación prioritaria que abre la cola
 correspondiente. Se agrupan por cola para no repetir avisos sin leer.
 
+El dashboard de calificaciones de usuarios muestra el historial disponible de
+viajes y servicios técnicos, tanto las calificaciones recibidas por trabajadores
+como las recibidas por clientes. El ranking requiere al menos tres
+calificaciones; el detalle también muestra las que no alcanzan ese mínimo.
+Las fechas indicadas son de finalización del viaje o servicio, no de la
+calificación, porque la fecha exacta de calificación no se guarda. Las reseñas
+de productos pertenecen a una vista separada.
+
 ## Radio de recogida de drivers
 
 El filtro de solicitudes permite elegir entre 1 y 50 km en línea recta desde la

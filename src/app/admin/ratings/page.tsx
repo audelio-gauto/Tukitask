@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { Icon } from '@/components/Icon';
 
@@ -14,9 +14,20 @@ interface RatingEntry {
 interface RatingData {
   bottom10: RatingEntry[];
   top10: RatingEntry[];
-  recent_ones: { score: number; comment?: string; rated_email: string; rater_email: string; created_at: string }[];
+  recent_ratings: RatingDetail[];
+  recent_ones: RatingDetail[];
   stats: { totalRatings: number; oneStarCount: number; avgOverall: number };
   topKeywords: { word: string; count: number }[];
+  warnings: string[];
+}
+
+interface RatingDetail {
+  score: number;
+  comment: string | null;
+  rated_email: string | null;
+  rater_email: string | null;
+  completed_at: string | null;
+  context: string;
 }
 
 function Stars({ score }: { score: number }) {
@@ -37,23 +48,29 @@ export default function RatingsDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [viewMode, setViewMode] = useState<'bottom' | 'top'>('bottom');
+  const [detailMode, setDetailMode] = useState<'all' | 'ones'>('all');
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        const res = await fetch('/api/admin/ratings', {
-          headers: { Authorization: `Bearer ${session?.access_token || ''}` },
-        });
-        if (!res.ok) throw new Error(`Error ${res.status}`);
-        setData(await res.json());
-      } catch (err) {
-        setError(String(err));
-      } finally {
-        setLoading(false);
-      }
-    })();
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const res = await fetch('/api/admin/ratings', {
+        headers: { Authorization: `Bearer ${session?.access_token || ''}` },
+        cache: 'no-store',
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(typeof json?.error === 'string' ? json.error : 'No se pudieron cargar las calificaciones.');
+      setData(json);
+    } catch (err) {
+      console.error('[admin/ratings] Error al actualizar:', err);
+      setError(err instanceof Error ? err.message : 'No se pudieron cargar las calificaciones.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => { void load(); }, [load]);
 
   if (loading) return (
     <div className="flex items-center justify-center h-64">
@@ -62,12 +79,16 @@ export default function RatingsDashboardPage() {
   );
 
   if (error) return (
-    <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">{error}</div>
+    <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
+      <p>{error}</p>
+      <button type="button" onClick={() => { void load(); }} className="mt-2 font-semibold underline">Reintentar</button>
+    </div>
   );
 
   if (!data) return null;
 
   const displayList = viewMode === 'bottom' ? data.bottom10 : data.top10;
+  const details = detailMode === 'ones' ? data.recent_ones : data.recent_ratings;
 
   return (
     <div className="max-w-5xl mx-auto">
@@ -78,9 +99,14 @@ export default function RatingsDashboardPage() {
         </div>
         <div>
           <h1 className="text-xl font-bold text-gray-900">Dashboard de Calificaciones</h1>
-          <p className="text-sm text-gray-500">Últimos 30 días · mínimo 3 calificaciones para aparecer</p>
+          <p className="text-sm text-gray-500">Historial de viajes y servicios · mínimo 3 calificaciones para aparecer en el ranking</p>
+          <p className="text-xs text-gray-500 mt-1">Las fechas corresponden a la finalización, no al momento de calificar.</p>
         </div>
       </div>
+
+      {data.warnings.map(warning => (
+        <p key={warning} className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{warning}</p>
+      ))}
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-4 mb-6">
@@ -150,29 +176,46 @@ export default function RatingsDashboardPage() {
             )}
           </div>
 
-          {/* Recent 1-star */}
-          {data.recent_ones.length > 0 && (
-            <div className="bg-white rounded-lg border border-red-200 shadow-sm p-5">
-              <h2 className="text-sm font-semibold text-gray-700 mb-4 inline-flex items-center gap-2">
-                <span className="w-4 h-4 rounded-full bg-red-500 flex-shrink-0" />
-                Últimas calificaciones de 1 ★
-              </h2>
+          {/* Rating detail */}
+          <div className="bg-white rounded-lg border border-gray-200 shadow-sm p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <h2 className="text-sm font-semibold text-gray-700">Calificaciones registradas</h2>
+                <div className="flex rounded-lg overflow-hidden border border-gray-200 text-xs">
+                  <button type="button" onClick={() => setDetailMode('all')} aria-pressed={detailMode === 'all'}
+                    className={`px-3 py-1.5 font-semibold ${detailMode === 'all' ? 'bg-gray-700 text-white' : 'bg-white text-gray-600'}`}>
+                    Todas
+                  </button>
+                  <button type="button" onClick={() => setDetailMode('ones')} aria-pressed={detailMode === 'ones'}
+                    className={`px-3 py-1.5 font-semibold ${detailMode === 'ones' ? 'bg-red-500 text-white' : 'bg-white text-gray-600'}`}>
+                    1 ★
+                  </button>
+                </div>
+              </div>
+              <p className="text-xs text-gray-500 mb-4">Hasta 20, ordenadas por fecha de finalización. La fecha de calificación no está disponible.</p>
+              {details.length === 0 ? (
+                <p className="text-gray-400 text-sm text-center py-6">{detailMode === 'ones' ? 'No hay calificaciones de 1 estrella.' : 'No hay calificaciones registradas.'}</p>
+              ) : (
               <div className="space-y-2">
-                {data.recent_ones.map((r, i) => (
-                  <div key={i} className="py-2.5 px-3 rounded-lg bg-red-50 border border-red-100">
+                {details.map((r, i) => (
+                  <div key={i} className="py-2.5 px-3 rounded-lg bg-gray-50 border border-gray-100">
                     <div className="flex items-center justify-between mb-1">
-                      <p className="text-xs font-semibold text-gray-700 truncate max-w-[200px]">{r.rated_email}</p>
-                      <span className="text-xs text-gray-400">{new Date(r.created_at).toLocaleDateString('es-PY')}</span>
+                      <p className="text-xs font-semibold text-gray-700 truncate max-w-[200px]">{r.rated_email || 'Destinatario no disponible'}</p>
+                      <span className="text-xs text-gray-500">
+                        {r.completed_at && Number.isFinite(Date.parse(r.completed_at))
+                          ? `Finalizado: ${new Date(r.completed_at).toLocaleDateString('es-PY')}`
+                          : 'Fecha de finalización no disponible'}
+                      </span>
                     </div>
+                    <p className="text-xs text-gray-600">{r.context} · {r.score} ★</p>
                     {r.comment && (
                       <p className="text-xs text-gray-600 italic">&ldquo;{r.comment}&rdquo;</p>
                     )}
-                    <p className="text-[10px] text-gray-400 mt-1">por: {r.rater_email}</p>
+                    <p className="text-[10px] text-gray-500 mt-1">por: {r.rater_email || 'Usuario no disponible'}</p>
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+              )}
+          </div>
         </div>
 
         {/* Keywords */}
@@ -180,7 +223,7 @@ export default function RatingsDashboardPage() {
           <div className="bg-white rounded-lg border border-gray-200 shadow-sm p-5">
             <h2 className="text-sm font-semibold text-gray-700 mb-4">Palabras en malas reseñas</h2>
             {data.topKeywords.length === 0 ? (
-              <p className="text-gray-400 text-sm text-center py-6">Sin comentarios negativos</p>
+              <p className="text-gray-400 text-sm text-center py-6">Sin palabras repetidas en comentarios negativos</p>
             ) : (
               <div className="flex flex-wrap gap-2">
                 {data.topKeywords.map(kw => {
