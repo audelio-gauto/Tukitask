@@ -12,9 +12,13 @@ const compile = source => ts.transpileModule(source, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText;
 
-async function setup({ orders = [], jobs = [], missingNote = false, failTable = null, pageCap = 1000, authenticated = true } = {}) {
+async function setup({ orders = [], jobs = [], missingNote = false, failTable = null, pageCap = 1000, authenticated = true, rpcResult = null } = {}) {
   const calls = [];
   const db = {
+    async rpc(name, args) {
+      calls.push({ rpc: name, args });
+      return rpcResult ?? { data: null, error: { code: 'PGRST202', message: 'function not found' } };
+    },
     from(table) {
       let columns = '';
       let first = 0;
@@ -44,7 +48,7 @@ async function setup({ orders = [], jobs = [], missingNote = false, failTable = 
   };
   const exports = {};
   vm.runInNewContext(compile(await read('src/app/api/admin/ratings/route.ts')), {
-    exports, console: { error() {}, warn() {} },
+    exports, URL, console: { error() {}, warn() {} },
     require: name => ({
       'next/server': { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
       '@/lib/apiAuth': {
@@ -57,7 +61,7 @@ async function setup({ orders = [], jobs = [], missingNote = false, failTable = 
   return { GET: exports.GET, calls };
 }
 
-const request = () => new Request('https://tuki.test/api/admin/ratings');
+const request = (query = '') => new Request(`https://tuki.test/api/admin/ratings${query}`);
 
 test('reads actual trip and service ratings for all parties without inventing rating dates', async () => {
   const { GET } = await setup({
@@ -137,10 +141,10 @@ test('dashboard renders history and individual ratings even below the ranking th
   const exports = {};
   const data = {
     bottom10: [], top10: [],
-    recent_ratings: [{ score: 4, rated_email: 'driver@example.test', rater_email: 'client@example.test', comment: 'Buen servicio', completed_at: null, context: 'Cliente → conductor' }],
+    recent_ratings: [{ entry_id: '1:driver', score: 4, rated_email: 'driver@example.test', rater_email: 'client@example.test', comment: 'Buen servicio', completed_at: null, context: 'Cliente → conductor' }],
     recent_ones: [], stats: { totalRatings: 1, oneStarCount: 0, avgOverall: 4 }, topKeywords: [], warnings: [],
   };
-  const state = [data, false, '', 'bottom', 'all'];
+  const state = [data, false, '', 'bottom', { data: data.recent_ratings, total: 1, page: 1, page_size: 20 }, false, '', 0, 1, '', '', '', '', ''];
   let index = 0;
   vm.runInNewContext(source, {
     exports, console,
@@ -156,6 +160,43 @@ test('dashboard renders history and individual ratings even below the ranking th
   assert.match(html, /mínimo 3 calificaciones/);
   assert.match(html, /driver@example.test/);
   assert.match(html, /Buen servicio/);
-  assert.match(html, /Fecha de finalización no disponible/);
+  assert.match(html, /Fecha no disponible/);
   assert.doesNotMatch(html, /Últimos 30 días/);
+});
+
+test('fallback paginates and combines rating filters without inventing timestamps', async () => {
+  const orders = Array.from({ length: 45 }, (_, id) => ({
+    id: String(id).padStart(3, '0'), client_email: 'client@example.test', accepted_by: 'driver@example.test',
+    driver_rating: id < 25 ? 1 : 5, driver_rating_note: 'Llegó tarde', client_rating: null,
+    completed_at: id === 44 ? null : '2024-01-01T00:00:00Z',
+  }));
+  const { GET } = await setup({ orders });
+  const summary = await GET(request('?mode=summary'));
+  assert.match(summary.body.warnings[0], /migración 127/i);
+  const first = await GET(request('?mode=details&score=1&role=driver&kind=viaje&search=TARDE'));
+  const second = await GET(request('?mode=details&page=2&score=1&role=driver&kind=viaje&search=TARDE'));
+  assert.equal(first.body.total, 25);
+  assert.equal(first.body.data.length, 20);
+  assert.equal(second.body.data.length, 5);
+  assert.equal(new Set([...first.body.data, ...second.body.data].map(item => item.entry_id)).size, 25);
+  assert.ok(second.body.data.every(item => item.rated_at === null));
+  assert.equal((await GET(request('?mode=details&role=tecnico'))).body.total, 0);
+});
+
+test('RPC path forwards filters and reports unexpected database errors', async () => {
+  const payload = { data: [{ entry_id: 'a', rated_at: '2025-01-01T00:00:00Z' }], total: 1, page: 2, page_size: 20 };
+  const { GET, calls } = await setup({ rpcResult: { data: payload, error: null } });
+  const result = await GET(request('?mode=details&page=2&score=1&role=cliente&kind=servicio&search=hola'));
+  assert.equal(result.body, payload);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].rpc, 'admin_rating_details');
+  assert.equal(calls[0].args.p_page, 2);
+  assert.equal(calls[0].args.p_search, 'hola');
+  assert.equal(calls[0].args.p_score, 1);
+  const failed = await setup({ rpcResult: { data: null, error: { code: '42501', message: 'permission denied' } } });
+  assert.equal((await failed.GET(request('?mode=summary'))).status, 500);
+  assert.equal(failed.calls.length, 1);
+  for (const query of ['?mode=bad', '?mode=details&page=0', '?mode=details&score=6', '?mode=details&role=admin', '?mode=details&kind=producto']) {
+    assert.equal((await GET(request(query))).status, 400);
+  }
 });

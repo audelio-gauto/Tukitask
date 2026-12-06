@@ -14,20 +14,27 @@ interface RatingEntry {
 interface RatingData {
   bottom10: RatingEntry[];
   top10: RatingEntry[];
-  recent_ratings: RatingDetail[];
-  recent_ones: RatingDetail[];
   stats: { totalRatings: number; oneStarCount: number; avgOverall: number };
   topKeywords: { word: string; count: number }[];
   warnings: string[];
 }
 
 interface RatingDetail {
+  entry_id: string;
   score: number;
   comment: string | null;
   rated_email: string | null;
   rater_email: string | null;
   completed_at: string | null;
+  rated_at: string | null;
   context: string;
+}
+
+interface RatingPage {
+  data: RatingDetail[];
+  total: number;
+  page: number;
+  page_size: number;
 }
 
 function Stars({ score }: { score: number }) {
@@ -48,19 +55,32 @@ export default function RatingsDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [viewMode, setViewMode] = useState<'bottom' | 'top'>('bottom');
-  const [detailMode, setDetailMode] = useState<'all' | 'ones'>('all');
+  const [ratingsPage, setRatingsPage] = useState<RatingPage | null>(null);
+  const [detailsLoading, setDetailsLoading] = useState(true);
+  const [detailsError, setDetailsError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [page, setPage] = useState(1);
+  const [score, setScore] = useState('');
+  const [role, setRole] = useState('');
+  const [kind, setKind] = useState('');
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      const res = await fetch('/api/admin/ratings', {
+      const res = await fetch('/api/admin/ratings?mode=summary', {
         headers: { Authorization: `Bearer ${session?.access_token || ''}` },
         cache: 'no-store',
       });
       const json = await res.json();
       if (!res.ok) throw new Error(typeof json?.error === 'string' ? json.error : 'No se pudieron cargar las calificaciones.');
+      if (!Array.isArray(json?.bottom10) || !Array.isArray(json?.top10)
+        || !Array.isArray(json?.topKeywords) || !Array.isArray(json?.warnings)
+        || typeof json?.stats?.totalRatings !== 'number' || typeof json?.stats?.oneStarCount !== 'number'
+        || typeof json?.stats?.avgOverall !== 'number') throw new Error('La respuesta de calificaciones no es válida.');
       setData(json);
     } catch (err) {
       console.error('[admin/ratings] Error al actualizar:', err);
@@ -71,6 +91,52 @@ export default function RatingsDashboardPage() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setPage(1);
+      setDebouncedSearch(search.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ mode: 'details', page: String(page) });
+    if (score) params.set('score', score);
+    if (role) params.set('role', role);
+    if (kind) params.set('kind', kind);
+    if (debouncedSearch) params.set('search', debouncedSearch);
+    setDetailsLoading(true);
+    setDetailsError('');
+    setRatingsPage(null);
+    (async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (controller.signal.aborted) return;
+        const res = await fetch(`/api/admin/ratings?${params}`, {
+          headers: { Authorization: `Bearer ${session?.access_token || ''}` },
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(typeof json?.error === 'string' ? json.error : 'No se pudieron cargar las calificaciones.');
+        if (!Array.isArray(json?.data) || !Number.isInteger(json?.total) || json.total < 0
+          || json.page !== page || json.page_size !== 20) throw new Error('La respuesta de calificaciones no es válida.');
+        if (controller.signal.aborted) return;
+        const lastPage = Math.max(1, Math.ceil(json.total / json.page_size));
+        if (page > lastPage) { setPage(lastPage); return; }
+        setRatingsPage(json);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        console.error('[admin/ratings] Error al cargar detalle:', err);
+        setDetailsError(err instanceof Error ? err.message : 'No se pudieron cargar las calificaciones.');
+      } finally {
+        if (!controller.signal.aborted) setDetailsLoading(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [page, score, role, kind, debouncedSearch, retry]);
 
   if (loading) return (
     <div className="flex items-center justify-center h-64">
@@ -88,7 +154,7 @@ export default function RatingsDashboardPage() {
   if (!data) return null;
 
   const displayList = viewMode === 'bottom' ? data.bottom10 : data.top10;
-  const details = detailMode === 'ones' ? data.recent_ones : data.recent_ratings;
+  const lastPage = Math.max(1, Math.ceil((ratingsPage?.total ?? 0) / 20));
 
   return (
     <div className="max-w-5xl mx-auto">
@@ -100,7 +166,7 @@ export default function RatingsDashboardPage() {
         <div>
           <h1 className="text-xl font-bold text-gray-900">Dashboard de Calificaciones</h1>
           <p className="text-sm text-gray-500">Historial de viajes y servicios · mínimo 3 calificaciones para aparecer en el ranking</p>
-          <p className="text-xs text-gray-500 mt-1">Las fechas corresponden a la finalización, no al momento de calificar.</p>
+          <p className="text-xs text-gray-500 mt-1">Las calificaciones antiguas pueden mostrar solo la fecha de finalización.</p>
         </div>
       </div>
 
@@ -180,30 +246,50 @@ export default function RatingsDashboardPage() {
           <div className="bg-white rounded-lg border border-gray-200 shadow-sm p-5">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <h2 className="text-sm font-semibold text-gray-700">Calificaciones registradas</h2>
-                <div className="flex rounded-lg overflow-hidden border border-gray-200 text-xs">
-                  <button type="button" onClick={() => setDetailMode('all')} aria-pressed={detailMode === 'all'}
-                    className={`px-3 py-1.5 font-semibold ${detailMode === 'all' ? 'bg-gray-700 text-white' : 'bg-white text-gray-600'}`}>
-                    Todas
-                  </button>
-                  <button type="button" onClick={() => setDetailMode('ones')} aria-pressed={detailMode === 'ones'}
-                    className={`px-3 py-1.5 font-semibold ${detailMode === 'ones' ? 'bg-red-500 text-white' : 'bg-white text-gray-600'}`}>
-                    1 ★
-                  </button>
-                </div>
               </div>
-              <p className="text-xs text-gray-500 mb-4">Hasta 20, ordenadas por fecha de finalización. La fecha de calificación no está disponible.</p>
-              {details.length === 0 ? (
-                <p className="text-gray-400 text-sm text-center py-6">{detailMode === 'ones' ? 'No hay calificaciones de 1 estrella.' : 'No hay calificaciones registradas.'}</p>
+              <p className="text-xs text-gray-500 mb-4">Ordenadas por fecha de calificación; si no está disponible, por finalización.</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 text-xs text-gray-700">
+                <label>Buscar correo o comentario
+                  <input value={search} maxLength={100} onChange={event => setSearch(event.target.value)} placeholder="Correo o comentario"
+                    className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 text-gray-900" />
+                </label>
+                <label>Estrellas
+                  <select value={score} onChange={event => { setScore(event.target.value); setPage(1); }} className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 text-gray-900">
+                    <option value="">Todas</option>
+                    {[1, 2, 3, 4, 5].map(value => <option key={value} value={value}>{value} ★</option>)}
+                  </select>
+                </label>
+                <label>Rol calificado
+                  <select value={role} onChange={event => { setRole(event.target.value); setPage(1); }} className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 text-gray-900">
+                    <option value="">Todos</option><option value="driver">Conductor</option><option value="tecnico">Técnico</option><option value="cliente">Cliente</option>
+                  </select>
+                </label>
+                <label>Tipo
+                  <select value={kind} onChange={event => { setKind(event.target.value); setPage(1); }} className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 text-gray-900">
+                    <option value="">Todos</option><option value="viaje">Viaje</option><option value="servicio">Servicio</option>
+                  </select>
+                </label>
+              </div>
+              {detailsLoading ? (
+                <p className="text-gray-500 text-sm text-center py-6" role="status">Cargando calificaciones…</p>
+              ) : detailsError ? (
+                <div role="alert" className="text-red-700 text-sm py-4">{detailsError}{' '}
+                  <button type="button" className="font-semibold underline" onClick={() => setRetry(value => value + 1)}>Reintentar</button>
+                </div>
+              ) : !ratingsPage?.data.length ? (
+                <p className="text-gray-400 text-sm text-center py-6">No hay calificaciones para estos filtros.</p>
               ) : (
               <div className="space-y-2">
-                {details.map((r, i) => (
-                  <div key={i} className="py-2.5 px-3 rounded-lg bg-gray-50 border border-gray-100">
+                {ratingsPage.data.map(r => (
+                  <div key={r.entry_id} className="py-2.5 px-3 rounded-lg bg-gray-50 border border-gray-100">
                     <div className="flex items-center justify-between mb-1">
                       <p className="text-xs font-semibold text-gray-700 truncate max-w-[200px]">{r.rated_email || 'Destinatario no disponible'}</p>
                       <span className="text-xs text-gray-500">
-                        {r.completed_at && Number.isFinite(Date.parse(r.completed_at))
+                        {r.rated_at && Number.isFinite(Date.parse(r.rated_at))
+                          ? `Calificado: ${new Date(r.rated_at).toLocaleDateString('es-PY')}`
+                          : r.completed_at && Number.isFinite(Date.parse(r.completed_at))
                           ? `Finalizado: ${new Date(r.completed_at).toLocaleDateString('es-PY')}`
-                          : 'Fecha de finalización no disponible'}
+                          : 'Fecha no disponible'}
                       </span>
                     </div>
                     <p className="text-xs text-gray-600">{r.context} · {r.score} ★</p>
@@ -214,6 +300,15 @@ export default function RatingsDashboardPage() {
                   </div>
                 ))}
               </div>
+              )}
+              {ratingsPage && !detailsLoading && !detailsError && (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-gray-600">
+                  <span>{ratingsPage.total} resultados · Página {ratingsPage.total ? page : 0} de {ratingsPage.total ? lastPage : 0}</span>
+                  <div className="flex gap-2">
+                    <button type="button" disabled={page <= 1} onClick={() => setPage(value => value - 1)} className="rounded-lg border border-gray-300 px-3 py-2 disabled:opacity-40">Anterior</button>
+                    <button type="button" disabled={page >= lastPage} onClick={() => setPage(value => value + 1)} className="rounded-lg border border-gray-300 px-3 py-2 disabled:opacity-40">Siguiente</button>
+                  </div>
+                </div>
               )}
           </div>
         </div>

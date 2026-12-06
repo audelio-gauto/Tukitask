@@ -45,10 +45,16 @@ correspondiente. Se agrupan por cola para no repetir avisos sin leer.
 El dashboard de calificaciones de usuarios muestra el historial disponible de
 viajes y servicios técnicos, tanto las calificaciones recibidas por trabajadores
 como las recibidas por clientes. El ranking requiere al menos tres
-calificaciones; el detalle también muestra las que no alcanzan ese mínimo.
-Las fechas indicadas son de finalización del viaje o servicio, no de la
-calificación, porque la fecha exacta de calificación no se guarda. Las reseñas
-de productos pertenecen a una vista separada.
+calificaciones; el detalle también muestra las que no alcanzan ese mínimo, con
+páginas de 20 y filtros por estrellas, rol, tipo y correo o comentario. Las
+reseñas de productos pertenecen a una vista separada.
+
+Aplicar `sql/migrations/127_admin_ratings_dashboard.sql` en Supabase para
+registrar la fecha de las calificaciones nuevas y consultar el detalle en la
+base de datos. Las fechas anteriores no se inventan: cuando no existe la fecha
+de calificación se muestra la de finalización. Sin la migración, la pantalla
+usa un modo compatible que carga todo el historial para filtrar y paginar y no
+registra fechas nuevas; el dashboard muestra un aviso en ese caso.
 
 ## Radio de recogida de drivers
 
