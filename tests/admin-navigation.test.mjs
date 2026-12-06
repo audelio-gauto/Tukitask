@@ -135,17 +135,87 @@ test('sidebar renders flat links, search results and critical counts', async () 
     return renderToStaticMarkup(exports.default({ mobileOpen, onClose: () => {} }));
   };
   const counts = { '/admin/vendors/productos': 3 };
-  const defaultMenu = render([null, '', {}, false]);
+  const defaultMenu = render([null, '', {}, false, { state: 'loading' }]);
   assert.match(defaultMenu, /Rutas en vivo/);
-  assert.match(defaultMenu, /EN VIVO/);
-  const menu = render(['marketplace', '', counts, false], true);
+  assert.match(defaultMenu, /Consultando estado/);
+  const menu = render(['marketplace', '', counts, false, { state: 'ready', enRoute: 2, noSignal: 1 }], true);
   assert.match(menu, /adm-sidebar-open/);
   assert.match(menu, /Productos/);
   assert.match(menu, /3 pendientes/);
   assert.match(menu, /Rutas en vivo/);
-  const search = render([null, 'negociacion', {}, false]);
+  assert.match(menu, /2 en ruta · 1 sin señal/);
+  const search = render([null, 'negociacion', {}, false, { state: 'loading' }]);
   assert.match(search, /Negociaciones/);
   assert.doesNotMatch(search, /Rutas en vivo/);
-  const error = render([null, '', {}, true]);
+  const error = render([null, '', {}, true, { state: 'unavailable' }]);
   assert.match(error, /indicadores no están disponibles/);
+  assert.match(error, /Sin actualización/);
+  assert.doesNotMatch(error, /0 en ruta/);
+});
+
+test('live menu refreshes, reports failures and expires old results', async () => {
+  const sidebar = await read('src/app/admin/components/AdminSidebar.tsx');
+  const code = ts.transpileModule(sidebar, {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const require = createRequire(import.meta.url);
+  const slots = [];
+  let index = 0;
+  const effects = [];
+  const intervals = [];
+  let now = 100000;
+  let fail = false;
+  class Clock extends Date { static now() { return now; } }
+  const hooks = {
+    useState(initial) {
+      const i = index++;
+      if (!(i in slots)) slots[i] = initial;
+      return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }];
+    },
+    useEffect(effect) { effects.push(effect); },
+  };
+  const window = {
+    setInterval: (fn, delay) => { intervals.push({ fn, delay }); return intervals.length; },
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+  };
+  const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  const exports = {};
+  vm.runInNewContext(code, {
+    exports, console, window, document, AbortController, Date: Clock,
+    fetch: async url => url.includes('summary=1')
+      ? { ok: !fail, status: 500, json: async () => ({ en_route: 3, no_signal: 2 }) }
+      : { ok: true, json: async () => ({ counts: {
+        '/admin/documentos': 0, '/admin/reports': 0, '/admin/vendors/productos': 0, '/admin/finanzas/pagos-pendientes': 0,
+      } }) },
+    require: name => {
+      if (name === 'react') return hooks;
+      if (name === 'next/navigation') return { usePathname: () => '/admin' };
+      if (name === 'next/link') return { __esModule: true, default: ({ children, ...props }) => React.createElement('a', props, children) };
+      if (name === '@/components/Icon') return { Icon: () => null };
+      if (name === '@/lib/supabaseClient') return { supabase: { auth: { getSession: async () => ({ data: { session: { access_token: 'token' } } }) } } };
+      if (name === './adminNavigation') return { activeAdminLink, adminNavigation };
+      return require(name);
+    },
+  });
+  const render = () => {
+    index = 0;
+    return renderToStaticMarkup(exports.default({ mobileOpen: false, onClose() {} }));
+  };
+  assert.match(render(), /Consultando estado/);
+  effects.splice(0).forEach(effect => effect());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(render(), /3 en ruta · 2 sin señal/);
+  fail = true;
+  intervals.find(interval => interval.delay === 60000 && intervals.indexOf(interval) === 1).fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(render(), /Sin actualización/);
+  fail = false;
+  intervals[1].fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(render(), /3 en ruta · 2 sin señal/);
+  now += 90001;
+  intervals.find(interval => interval.delay === 10000).fn();
+  assert.match(render(), /Sin actualización/);
 });

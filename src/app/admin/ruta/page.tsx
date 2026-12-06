@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import Image from 'next/image';
 import { Icon } from '@/components/Icon';
+import { isStaleSignal as isStale } from './liveStatus';
 
 // Leaflet — no WebGL required, works in all browsers
 const DEFAULT_CENTER: [number, number] = [-25.2637, -57.5759]; // [lat, lng] Asunción
@@ -106,13 +107,6 @@ function escapeHtml(value: string) {
     '"': '&quot;',
     "'": '&#39;',
   })[char] ?? char);
-}
-
-function isStale(u: LiveUser): boolean {
-  if (!u.online) return false;
-  if (!u.updated_at) return true;
-  const timestamp = new Date(u.updated_at).getTime();
-  return !Number.isFinite(timestamp) || Date.now() - timestamp > 10 * 60 * 1000;
 }
 
 function effectiveColor(u: LiveUser): string {

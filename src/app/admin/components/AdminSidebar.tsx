@@ -12,6 +12,11 @@ type Props = {
   onClose: () => void;
 };
 
+type LiveStatus =
+  | { state: 'loading' }
+  | { state: 'unavailable' }
+  | { state: 'ready'; enRoute: number; noSignal: number; updatedAt: number };
+
 function normalize(value: string) {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 }
@@ -28,6 +33,7 @@ export default function AdminSidebar({ mobileOpen, onClose }: Props) {
   const [search, setSearch] = useState('');
   const [criticalCounts, setCriticalCounts] = useState<Record<string, number>>({});
   const [badgesError, setBadgesError] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<LiveStatus>({ state: 'loading' });
 
   useEffect(() => {
     setOpenSection(activeAdminLink(pathname)?.sectionId ?? null);
@@ -75,6 +81,65 @@ export default function AdminSidebar({ mobileOpen, onClose }: Props) {
     };
   }, []);
 
+  useEffect(() => {
+    let alive = true;
+    let pending = false;
+    let controller: AbortController | null = null;
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      controller = new AbortController();
+      const timeout = window.setTimeout(() => controller?.abort(), 15000);
+      try {
+        const { data: { session }, error } = await supabase.auth.getSession();
+        if (error) throw error;
+        if (!session?.access_token) throw new Error('Sesión no disponible');
+        const res = await fetch('/api/admin/ruta/live?summary=1', {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`Error HTTP ${res.status}`);
+        const json: unknown = await res.json();
+        if (!json || typeof json !== 'object' || !('en_route' in json) || !('no_signal' in json)
+          || !Number.isSafeInteger(json.en_route) || typeof json.en_route !== 'number' || json.en_route < 0
+          || !Number.isSafeInteger(json.no_signal) || typeof json.no_signal !== 'number' || json.no_signal < 0) {
+          throw new Error('Respuesta de rutas incompleta');
+        }
+        if (alive) setLiveStatus({ state: 'ready', enRoute: json.en_route, noSignal: json.no_signal, updatedAt: Date.now() });
+      } catch (error) {
+        if (alive) {
+          console.error('[admin/sidebar] No se pudo actualizar el estado de rutas:', error);
+          setLiveStatus({ state: 'unavailable' });
+        }
+      } finally {
+        window.clearTimeout(timeout);
+        pending = false;
+      }
+    };
+    const checkFreshness = () => {
+      setLiveStatus(current => current.state === 'ready' && Date.now() - current.updatedAt > 90000
+        ? { state: 'unavailable' } : current);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkFreshness();
+        void refresh();
+      }
+    };
+    void refresh();
+    const refreshId = window.setInterval(() => { checkFreshness(); void refresh(); }, 60000);
+    const freshnessId = window.setInterval(checkFreshness, 10000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      alive = false;
+      controller?.abort();
+      window.clearInterval(refreshId);
+      window.clearInterval(freshnessId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
   const query = normalize(search);
   const hasMatches = adminNavigation.some(section =>
     section.links.some(link => normalize(`${section.label} ${link.label} ${link.note ?? ''}`).includes(query)),
@@ -113,8 +178,16 @@ export default function AdminSidebar({ mobileOpen, onClose }: Props) {
               aria-current={active?.href === link.href ? 'page' : undefined}
             >
               <Icon name="map" size={19} />
-              <span>{link.label}</span>
-              {link.live && <span className="adm-nav-live-pill"><span aria-hidden="true" />EN VIVO</span>}
+              <span className="adm-nav-featured-content">
+                <span>{link.label}</span>
+                {link.live && (
+                  <small role="status" className={liveStatus.state === 'ready' ? '' : 'is-unavailable'}>
+                    {liveStatus.state === 'loading' ? 'Consultando estado…' : liveStatus.state === 'unavailable'
+                      ? 'Sin actualización'
+                      : `${liveStatus.enRoute} en ruta · ${liveStatus.noSignal} sin señal`}
+                  </small>
+                )}
+              </span>
             </Link>
           ))}
           {adminNavigation.map(section => {
