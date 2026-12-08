@@ -55,6 +55,8 @@ public class DriverBackgroundService extends Service {
     public static final String KEY_SUPABASE_KEY = "supabase_key";
     public static final String KEY_LAT = "lat";
     public static final String KEY_LNG = "lng";
+    public static final String KEY_CAPTURED_AT = "captured_at";
+    public static final String KEY_ACCURACY = "accuracy_meters";
     public static final String KEY_ROLE = "worker_role";
     public static final String ROLE_DRIVER = "driver";
     public static final String ROLE_TECNICO = "tecnico";
@@ -255,6 +257,10 @@ public class DriverBackgroundService extends Service {
             connection.setRequestProperty("Content-Type", "application/json");
             connection.setRequestProperty("Authorization", "Bearer " + token);
             JSONObject payload = new JSONObject().put("lat", lat).put("lng", lng);
+            double capturedAt = Double.parseDouble(prefs.getString(KEY_CAPTURED_AT, "0"));
+            double accuracy = Double.parseDouble(prefs.getString(KEY_ACCURACY, "-1"));
+            if (capturedAt > 0) payload.put("captured_at", capturedAt);
+            if (accuracy >= 0) payload.put("accuracy_meters", accuracy);
             try (OutputStream out = connection.getOutputStream()) {
                 out.write(payload.toString().getBytes(StandardCharsets.UTF_8));
             }

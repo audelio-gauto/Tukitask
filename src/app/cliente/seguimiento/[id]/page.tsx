@@ -13,13 +13,13 @@ import { Icon, type IconName } from '@/components/Icon';
 import { getStatusTone } from '@/lib/statusPalette';
 import ChatModal from '@/components/ChatModal';
 import { playArrivingAlert } from '@/lib/audio';
-import { nextArrivalAlert } from '@/lib/arrivalAlert';
+import { conservativeArrivalDistance, nextArrivalAlert } from '@/lib/arrivalAlert';
 import RatingModal from '@/components/RatingModal';
 import SearchingDriver from '../../components/SearchingDriver';
 import { playMessageAlert } from '@/lib/audio';
 import { routePinHtml, PIN_A_COLOR, PIN_B_COLOR, PIN_W, PIN_H } from '@/lib/mapPins';
 import { themeTile, createVehicleMarker, vehicleKindFrom } from '@/lib/mapVehicle';
-import { isFreshLocation, isNewerLocation, normalizeLiveLocation, shouldUseStoredLocation, type LiveLocation } from '@/lib/liveLocation';
+import { canAlertArrival, isFreshLocation, isNewerLocation, normalizeLiveLocation, shouldUseStoredLocation, trackingLocationQuality, type LiveLocation } from '@/lib/liveLocation';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -90,6 +90,7 @@ interface DriverLoc {
   lat: number;
   lng: number;
   updated_at: string;
+  capturedAt?: number | null;
   heading?: number;
   speed?: number;
   accuracy?: number;
@@ -114,6 +115,7 @@ function statusLabel(status: string) {
     payment_confirmed: { text: 'Pago confirmado', icon: 'check' },
     accepted: { text: 'Conductor asignado', icon: 'check' },
     picking_up: { text: 'Conductor en camino', icon: 'truck' },
+    at_pickup: { text: 'Conductor en recogida', icon: 'map-pin' },
     in_transit: { text: 'En transito', icon: 'truck' },
     in_progress: { text: 'En curso', icon: 'tool' },
     returning: { text: 'Devolviendo paquete', icon: 'refresh' },
@@ -159,12 +161,13 @@ export default function SeguimientoPage() {
   const lastLiveLocationRef = useRef<LiveLocation | null>(null);
   const lastLiveReceivedRef = useRef(0);
   const lastStoredAtRef = useRef(0);
+  const lastStoredUpdateRef = useRef(0);
   const trackedDriverRef = useRef('');
   const followDriverRef = useRef(true);
   const lastRouteKey      = useRef<string>('');
   const routeRequestRef   = useRef(0);
   const etaFromApiRef     = useRef<boolean>(false);
-  const vehicleFetchedRef = useRef<boolean>(false);
+  const vehicleFetchedRef = useRef<string | null>(null);
   const fetchVehicleRef   = useRef<((email: string) => void) | null>(null);
   const vehicleRef        = useRef<VehicleInfo | null>(null);
 
@@ -187,7 +190,7 @@ export default function SeguimientoPage() {
   }, [mapFull]);
   const [themeVersion, setThemeVersion] = useState(0);
   const [loading,  setLoading]  = useState(true);
-  const [eta,      setEta]      = useState<{ distKm: number; etaMin: number; fromApi: boolean } | null>(null);
+  const [eta,      setEta]      = useState<{ distKm: number; etaMin: number | null; fromApi: boolean } | null>(null);
   const [routeTotals, setRouteTotals] = useState<{ distKm: number; etaMin: number; stops: number } | null>(null);
   const [error,    setError]    = useState('');
   const [chatOpen, setChatOpen] = useState(false);
@@ -237,10 +240,11 @@ export default function SeguimientoPage() {
       const res = await fetch(`/api/driver-profile?email=${encodeURIComponent(driverEmail)}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) return;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       const p = json?.profile;
-      if (!p) return;
+      if (vehicleFetchedRef.current !== driverEmail) return;
+      if (!p) throw new Error('Perfil no disponible');
       const vmode = p.transport_mode || '';
       let brand = '';
       try { const vd = JSON.parse(p.vehicle_type || '{}'); brand = vd[vmode]?.marca || ''; } catch { brand = p.vehicle_type || ''; }
@@ -260,7 +264,10 @@ export default function SeguimientoPage() {
         phone: p.phone || null,
         tigoMoneyAlias: p.tigo_money_alias || null,
       };
-    } catch { /* silent */ }
+    } catch (error) {
+      console.warn('[Seguimiento] No se pudo cargar el perfil del conductor:', error);
+      if (vehicleFetchedRef.current === driverEmail) vehicleFetchedRef.current = null;
+    }
   }, [getToken]);
 
   // keep ref in sync so fetchOrder can call it without being a dep
@@ -274,6 +281,7 @@ export default function SeguimientoPage() {
         const res = await fetch(`/api/tecnico/jobs?job_id=${id}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
         const job = json.data?.[0] ?? json;
         if (!job?.id) { setError('Trabajo no encontrado'); return; }
@@ -300,26 +308,36 @@ export default function SeguimientoPage() {
           extra_reason: job.extra_reason ?? null,
         };
         setOrder(mapped);
-        if (mapped.accepted_by && !vehicleFetchedRef.current) {
-          vehicleFetchedRef.current = true;
+        setError('');
+        if (mapped.accepted_by && mapped.accepted_by !== vehicleFetchedRef.current) {
+          vehicleFetchedRef.current = mapped.accepted_by;
+          vehicleRef.current = null;
+          setVehicle(null);
           fetchVehicleRef.current?.(mapped.accepted_by);
         }
       } else {
         const res = await fetch(`/api/orders?id=${id}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (!res.ok) { setError('Pedido no encontrado'); return; }
+        if (!res.ok) {
+          if (res.status === 404) { setError('Pedido no encontrado'); return; }
+          throw new Error(`HTTP ${res.status}`);
+        }
         const ord = await res.json();
         if (!ord?.id) { setError('Pedido no encontrado'); return; }
         const mapped: OrderDetail = { ...ord, type: 'delivery' };
         setOrder(mapped);
-        if (mapped.accepted_by && !vehicleFetchedRef.current) {
-          vehicleFetchedRef.current = true;
+        setError('');
+        if (mapped.accepted_by && mapped.accepted_by !== vehicleFetchedRef.current) {
+          vehicleFetchedRef.current = mapped.accepted_by;
+          vehicleRef.current = null;
+          setVehicle(null);
           fetchVehicleRef.current?.(mapped.accepted_by);
         }
       }
-    } catch {
-      setError('Error cargando el pedido');
+    } catch (error) {
+      console.warn('[Seguimiento] No se pudo actualizar el pedido:', error);
+      setError('No se pudo actualizar el pedido. Revisá tu conexión.');
     } finally {
       setLoading(false);
     }
@@ -338,10 +356,15 @@ export default function SeguimientoPage() {
       if (loc?.lat != null) {
         if (type === 'service') { setDriverLoc(loc); return loc; }
         const storedAt = Date.parse(loc.updated_at);
-        const location = normalizeLiveLocation({ lat: loc.lat, lng: loc.lng, capturedAt: storedAt });
-        if (location && shouldUseStoredLocation(location, lastStoredAtRef.current, lastLiveLocationRef.current, lastLiveReceivedRef.current)) {
-          lastStoredAtRef.current = storedAt;
-          setDriverLoc({ lat: location.lat, lng: location.lng, updated_at: loc.updated_at });
+        const capturedAt = loc.captured_at ? Date.parse(loc.captured_at) : null;
+        const location = normalizeLiveLocation({ lat: loc.lat, lng: loc.lng, capturedAt: capturedAt ?? storedAt, accuracy: loc.accuracy_meters });
+        const usable = capturedAt === null
+          ? Date.now() - lastLiveReceivedRef.current > 20_000
+          : location && shouldUseStoredLocation(location, lastStoredAtRef.current, lastLiveLocationRef.current, lastLiveReceivedRef.current);
+        if (location && Number.isFinite(storedAt) && storedAt > lastStoredUpdateRef.current && usable) {
+          lastStoredUpdateRef.current = storedAt;
+          if (capturedAt !== null) lastStoredAtRef.current = location.capturedAt;
+          setDriverLoc({ lat: location.lat, lng: location.lng, updated_at: loc.updated_at, capturedAt, accuracy: location.accuracy });
           return loc;
         }
       }
@@ -585,6 +608,9 @@ export default function SeguimientoPage() {
         if (routeKey !== lastRouteKey.current) {
           lastRouteKey.current = routeKey;
           const requestId = ++routeRequestRef.current;
+          etaFromApiRef.current = false;
+          setEta(null);
+          setRouteTotals(null);
 
         getToken().then(async token => {
             // Fetch each segment in sequence, collect all coord arrays
@@ -594,6 +620,7 @@ export default function SeguimientoPage() {
             let firstSegDurationSec = 0;
             let firstSegDistanceM = 0;
             let apiSuccess = false;
+            let allSegmentsComplete = true;
 
             for (let i = 0; i < waypoints.length - 1; i++) {
               try {
@@ -611,11 +638,13 @@ export default function SeguimientoPage() {
                   segmentCoords.push(...pts);
                   const segDur = Number(json.duration_seconds || 0);
                   const segDist = Number(json.distance_meters || 0);
-                  if (segDur) totalDurationSec += segDur;
-                  if (segDist) totalDistanceM += segDist;
+                  if (!Number.isFinite(segDur) || segDur <= 0 || !Number.isFinite(segDist) || segDist <= 0) allSegmentsComplete = false;
+                  if (Number.isFinite(segDur) && segDur > 0) totalDurationSec += segDur;
+                  if (Number.isFinite(segDist) && segDist > 0) totalDistanceM += segDist;
                   if (i === 0) { firstSegDurationSec = segDur; firstSegDistanceM = segDist; }
                   apiSuccess = true;
                 } else {
+                  allSegmentsComplete = false;
                   // Straight line segment fallback
                   if (segmentCoords.length > 0) {
                     segmentCoords.push([waypoints[i + 1].lat, waypoints[i + 1].lng]);
@@ -625,6 +654,7 @@ export default function SeguimientoPage() {
                   }
                 }
               } catch {
+                allSegmentsComplete = false;
                 // Straight line segment on error
                 if (segmentCoords.length > 0) {
                   segmentCoords.push([waypoints[i + 1].lat, waypoints[i + 1].lng]);
@@ -644,7 +674,7 @@ export default function SeguimientoPage() {
                 L.polyline(segmentCoords, {
                   color, weight: apiSuccess ? 5.5 : 2.5,
                   opacity: apiSuccess ? 1 : 0.8,
-                  dashArray: apiSuccess ? undefined : '8 5',
+                  dashArray: allSegmentsComplete ? undefined : '8 5',
                   lineJoin: 'round', lineCap: 'round',
                 }),
               ]).addTo(map);
@@ -673,11 +703,11 @@ export default function SeguimientoPage() {
             } else if (waypoints.length >= 2) {
               const distKm = haversineKm(dLat, dLng, waypoints[1].lat, waypoints[1].lng);
               etaFromApiRef.current = false;
-              setEta({ distKm, etaMin: Math.max(1, Math.round(distKm * 2)), fromApi: false });
+              setEta({ distKm, etaMin: type === 'service' ? Math.max(1, Math.round(distKm * 2)) : null, fromApi: false });
             }
 
             // Total route stats (multi-stop summary)
-            if (apiSuccess && totalDurationSec > 0 && waypoints.length > 2) {
+            if (apiSuccess && allSegmentsComplete && totalDurationSec > 0 && waypoints.length > 2) {
               setRouteTotals({
                 distKm: totalDistanceM > 0 ? totalDistanceM / 1000 : haversineKm(dLat, dLng, nDestLat, nDestLng),
                 etaMin: Math.max(1, Math.round(totalDurationSec / 60)),
@@ -693,10 +723,9 @@ export default function SeguimientoPage() {
               waypoints.map(w => [w.lat, w.lng] as [number, number]),
               { color, weight: 2.5, dashArray: '8 5', opacity: 0.75 }
             ).addTo(map);
-            if (!etaFromApiRef.current) {
-              const distKm = haversineKm(dLat, dLng, nDestLat, nDestLng);
-              setEta({ distKm, etaMin: Math.max(1, Math.round(distKm * 2)), fromApi: false });
-            }
+            etaFromApiRef.current = false;
+            const distKm = haversineKm(dLat, dLng, waypoints[1]?.lat ?? nDestLat, waypoints[1]?.lng ?? nDestLng);
+            setEta({ distKm, etaMin: type === 'service' ? Math.max(1, Math.round(distKm * 2)) : null, fromApi: false });
           });
         }
       }
@@ -738,7 +767,7 @@ export default function SeguimientoPage() {
     const dLat = Number(driverLoc.lat);
     const dLng = Number(driverLoc.lng);
     const distKm = haversineKm(dLat, dLng, destLat, destLng);
-    setEta({ distKm, etaMin: Math.max(1, Math.round(distKm * 2)), fromApi: false });
+    setEta({ distKm, etaMin: type === 'service' ? Math.max(1, Math.round(distKm * 2)) : null, fromApi: false });
   }, [driverLoc, order, type]);
 
   const [arrivalAlertKey, setArrivalAlertKey] = useState<string | null>(null);
@@ -746,28 +775,37 @@ export default function SeguimientoPage() {
   const arrivalStatus = order?.status ?? null;
   useEffect(() => {
     let distanceMeters: number | null = null;
-    if (driverLoc && order?.pickup_lat != null && order.pickup_lng != null) {
+    if (driverLoc && canAlertArrival(driverLoc.capturedAt, driverLoc.accuracy, locationClock) && order?.pickup_lat != null && order.pickup_lng != null) {
       const coords = [driverLoc.lat, driverLoc.lng, order.pickup_lat, order.pickup_lng].map(Number);
       if (coords.every(Number.isFinite)) {
-        distanceMeters = haversineKm(coords[0], coords[1], coords[2], coords[3]) * 1000;
+        distanceMeters = conservativeArrivalDistance(haversineKm(coords[0], coords[1], coords[2], coords[3]) * 1000, driverLoc.accuracy);
       }
     }
     setArrivalAlertKey(current => nextArrivalAlert(current, arrivalOrderKey, arrivalStatus, distanceMeters));
-  }, [driverLoc, order, arrivalOrderKey, arrivalStatus]);
+  }, [driverLoc, order, arrivalOrderKey, arrivalStatus, locationClock]);
 
   useEffect(() => {
     if (!arrivalAlertKey || arrivalAlertKey !== arrivalOrderKey ||
-        !arrivalStatus || !['accepted', 'assigned', 'picking_up'].includes(arrivalStatus)) return;
+        !arrivalStatus || !['accepted', 'assigned', 'picking_up'].includes(arrivalStatus)
+        || !canAlertArrival(driverLoc?.capturedAt, driverLoc?.accuracy, locationClock)) return;
     playArrivingAlert();
     const timer = setInterval(playArrivingAlert, 3000);
     return () => clearInterval(timer);
-  }, [arrivalAlertKey, arrivalOrderKey, arrivalStatus]);
+  }, [arrivalAlertKey, arrivalOrderKey, arrivalStatus, driverLoc?.capturedAt, driverLoc?.accuracy, locationClock]);
   useEffect(() => {
     if (id) {
       fetchOrder();
       fetchDriverLoc();
     }
   }, [id, fetchOrder, fetchDriverLoc]);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'visible') { void fetchOrder(); void fetchDriverLoc(); }
+    };
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
+  }, [fetchOrder, fetchDriverLoc]);
 
   // ── Polling ───────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -796,6 +834,7 @@ export default function SeguimientoPage() {
       lastLiveLocationRef.current = null;
       lastLiveReceivedRef.current = 0;
       lastStoredAtRef.current = 0;
+      lastStoredUpdateRef.current = 0;
       routeRequestRef.current += 1;
       lastRouteKey.current = '';
       fitKeyRef.current = '';
@@ -826,7 +865,14 @@ export default function SeguimientoPage() {
     ch.on('broadcast', { event: 'location' }, ({ payload }) => {
       if (trackedDriverRef.current !== driverEmail) return;
       const location = normalizeLiveLocation(payload ?? {});
-      if (!location || !isFreshLocation(location) || !isNewerLocation(location, lastLiveLocationRef.current)) return;
+      if (!location) return;
+      if (payload?.capturedAt == null) {
+        if (lastLiveLocationRef.current && isFreshLocation(lastLiveLocationRef.current)) return;
+        lastLiveReceivedRef.current = Date.now();
+        setDriverLoc({ lat: location.lat, lng: location.lng, capturedAt: null, updated_at: new Date().toISOString() });
+        return;
+      }
+      if (!isFreshLocation(location) || !isNewerLocation(location, lastLiveLocationRef.current)) return;
       lastLiveLocationRef.current = location;
       lastLiveReceivedRef.current = Date.now();
       setDriverLoc({ ...location, updated_at: new Date(location.capturedAt).toISOString() });
@@ -889,8 +935,13 @@ export default function SeguimientoPage() {
   const st           = order ? statusLabel(order.status) : null;
   const isActive     = order ? STATUS_ACTIVE.has(order.status) : false;
   const preTripView  = !!order && type !== 'service' && ['accepted', 'assigned', 'picking_up', 'at_pickup'].includes(String(order.status));
-  const etaLabel     = eta && isActive
-    ? (eta.distKm * 1000 < 80 && preTripView ? 'Tu conductor está llegando' : `${preTripView ? 'Llega en' : 'Destino en'} ${eta.fromApi ? '' : 'aprox. '}${eta.etaMin} min`)
+  const locationQuality = type === 'service' ? 'fresh' : trackingLocationQuality(driverLoc?.capturedAt, driverLoc?.accuracy, locationClock);
+  const etaLabel     = eta && isActive && locationQuality === 'fresh'
+    ? (order?.status === 'at_pickup' ? 'Conductor en recogida'
+      : arrivalAlertKey === arrivalOrderKey && arrivalAlertKey !== null && preTripView && canAlertArrival(driverLoc?.capturedAt, driverLoc?.accuracy, locationClock)
+      ? 'Tu conductor está llegando'
+      : eta.etaMin === null ? 'Tiempo de llegada no disponible'
+      : `${preTripView ? 'Llega en' : 'Destino en'} ${eta.etaMin} min aprox.`)
     : null;
   const PICKUP_VALIDATED_STATUSES = ['in_transit', 'delivered', 'failed', 'returning', 'returned', 'driver_returning', 'return_delivered', 'return_rejected', 'driver_cancelled', 'client_confirmed'];
   const pickupValidated  = !!(order?.pickup_code  && PICKUP_VALIDATED_STATUSES.includes(order.status));
@@ -1010,9 +1061,9 @@ export default function SeguimientoPage() {
             <span style={{ color: '#f59e0b', fontSize: '0.75rem', fontWeight: 600 }}>Esperando senal GPS…</span>
           </div>
         )}
-        {mapReady && driverLoc && isActive && locationClock - Date.parse(driverLoc.updated_at) > 150_000 && (
+        {mapReady && driverLoc && isActive && type !== 'service' && locationQuality !== 'fresh' && (
           <div role="status" style={{ position: 'absolute', bottom: 12, left: '50%', transform: 'translateX(-50%)', zIndex: 1000, background: 'rgba(0,0,0,0.75)', borderRadius: 12, padding: '8px 16px', color: '#f59e0b', fontSize: '0.75rem', fontWeight: 600, whiteSpace: 'nowrap' }}>
-            Última ubicación disponible. Esperando señal GPS…
+            {locationQuality === 'poor' ? 'Señal GPS imprecisa.' : locationQuality === 'unknown' ? 'Ubicación sin hora GPS confirmada.' : 'Última ubicación disponible. Esperando señal GPS…'}
           </div>
         )}
       </div>
@@ -1035,13 +1086,17 @@ export default function SeguimientoPage() {
           </div>
           <div className="tuki-skeleton" style={{ width: '100%', height: 38, borderRadius: 10 }} />
         </div>
-      ) : error ? (
+      ) : error && !order ? (
         <div style={{ flexShrink: 0, padding: 16, background: 'rgba(239,68,68,0.08)', borderTop: '1px solid rgba(239,68,68,0.15)', textAlign: 'center', color: '#f87171', fontSize: '0.85rem' }}>
-          {error} — <Link href="/cliente" style={{ color: '#0ea5e9' }}>Volver al inicio</Link>
+          {error} — <button type="button" onClick={() => void fetchOrder()} style={{ textDecoration: 'underline' }}>Reintentar</button> — <Link href="/cliente" style={{ color: '#0ea5e9' }}>Volver al inicio</Link>
         </div>
       ) : order ? (
         <div style={{ flexShrink: 0, background: 'var(--sheet-bg)', borderTop: '1px solid var(--border-subtle)', borderRadius: '22px 22px 0 0', marginTop: -18, position: 'relative', zIndex: 1002, boxShadow: '0 -6px 20px rgba(0,0,0,0.25)', maxHeight: '62dvh', overflowY: 'auto', padding: '8px 14px 18px' }}>
           <div style={{ width: 40, height: 4, borderRadius: 4, background: 'var(--border-strong)', opacity: 0.6, margin: '0 auto 12px' }} />
+          {error && <div role="alert" style={{ color: '#b45309', fontSize: '0.8rem', marginBottom: 8 }}>
+            {error} Se muestra la última información disponible.{' '}
+            <button type="button" onClick={() => void fetchOrder()} style={{ textDecoration: 'underline', fontWeight: 700 }}>Reintentar</button>
+          </div>}
 
           {/* ── Status pill + price row ── */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
@@ -1074,7 +1129,7 @@ export default function SeguimientoPage() {
                 </div>
               )}
               {/* Live dot */}
-              {isActive && <span style={{ position: 'absolute', bottom: 1, right: 1, width: 10, height: 10, borderRadius: '50%', background: '#22c55e', border: '2px solid var(--sheet-bg)' }} />}
+              {isActive && <span style={{ position: 'absolute', bottom: 1, right: 1, width: 10, height: 10, borderRadius: '50%', background: locationQuality === 'fresh' && driverLoc ? '#22c55e' : '#f59e0b', border: '2px solid var(--sheet-bg)' }} />}
             </div>
 
             {/* Info */}
@@ -1105,9 +1160,9 @@ export default function SeguimientoPage() {
               </div>
             )}
           </div>
-          {type === 'delivery' && ['accepted', 'picking_up', 'in_transit', 'returning', 'driver_returning', 'delivered', 'commission_charged'].includes(order.status) && (() => {
-            const steps = ['Asignado', 'En camino', 'En viaje', 'Entregado'];
-            const idx = order.status === 'accepted' ? 0 : order.status === 'picking_up' ? 1 : (order.status === 'delivered' || order.status === 'commission_charged') ? 3 : 2;
+          {type === 'delivery' && ['accepted', 'picking_up', 'at_pickup', 'in_transit', 'returning', 'driver_returning', 'delivered', 'commission_charged'].includes(order.status) && (() => {
+            const steps = ['Asignado', 'En camino', 'En recogida', 'En viaje', 'Entregado'];
+            const idx = order.status === 'accepted' ? 0 : order.status === 'picking_up' ? 1 : order.status === 'at_pickup' ? 2 : (order.status === 'delivered' || order.status === 'commission_charged') ? 4 : 3;
             return (
               <div style={{ display: 'flex', alignItems: 'flex-start', margin: '4px 0 6px' }}>
                 {steps.map((label, i) => (

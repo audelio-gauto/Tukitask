@@ -27,12 +27,6 @@ export const runtime = 'nodejs';
 
 const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 
-// Se mantienen estos exports por compatibilidad con imports existentes.
-export const VALID_CLIENT_DOCS = ['selfie_cedula', 'cedula_frente'];
-export const VALID_VENDOR_DOCS = ['cedula_frente', 'ruc_documento', 'constancia_bancaria', 'registro_comercial'];
-export const TECNICO_DOC_COUNT = 4;
-export const DRIVER_PERSONAL_COUNT = 7;
-
 function normalizeEmail(value: unknown): string {
   return String(value ?? '').trim().toLowerCase();
 }

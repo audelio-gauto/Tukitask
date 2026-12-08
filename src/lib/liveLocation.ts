@@ -42,6 +42,19 @@ export function isFreshLocation(location: LiveLocation, now = Date.now()): boole
   return now - location.capturedAt <= 30_000;
 }
 
+export function trackingLocationQuality(capturedAt: number | null | undefined, accuracy: number | undefined, now = Date.now()): 'unknown' | 'stale' | 'poor' | 'fresh' {
+  if (capturedAt == null || !Number.isFinite(capturedAt) || capturedAt <= 0 || capturedAt > now + 30_000) return 'unknown';
+  if (now - capturedAt > 90_000) return 'stale';
+  if (accuracy != null && (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 100)) return 'poor';
+  return 'fresh';
+}
+
+export function canAlertArrival(capturedAt: number | null | undefined, accuracy: number | undefined, now = Date.now()): boolean {
+  return trackingLocationQuality(capturedAt, accuracy, now) === 'fresh'
+    && capturedAt != null && now - capturedAt <= 30_000
+    && accuracy != null && accuracy >= 0 && accuracy <= 50;
+}
+
 export function shouldUseStoredLocation(
   location: LiveLocation,
   lastStoredAt: number,

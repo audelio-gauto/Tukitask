@@ -232,7 +232,7 @@ export default function DriverLayout({ children }: { children: React.ReactNode }
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${session.access_token}`,
           },
-          body: JSON.stringify({ lat: location.lat, lng: location.lng }),
+          body: JSON.stringify({ lat: location.lat, lng: location.lng, captured_at: location.capturedAt, accuracy_meters: location.accuracy ?? null }),
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         lastDbAt = Date.now();
@@ -256,7 +256,7 @@ export default function DriverLayout({ children }: { children: React.ReactNode }
       const now = Date.now();
       if (now - lastNativeAt >= 30_000) {
         lastNativeAt = now;
-        void updateDriverNativeLocation(location.lat, location.lng);
+        void updateDriverNativeLocation(location.lat, location.lng, location.capturedAt, location.accuracy);
       }
       broadcastLocation(location);
     };

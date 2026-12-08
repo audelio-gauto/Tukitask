@@ -20,7 +20,7 @@ interface DriverModePlugin {
   setBubbleBadge(opts: { count: number }): Promise<void>;
   setSession(opts: DriverSessionPayload): Promise<void>;
   clearSession(): Promise<void>;
-  setNativeLocation(opts: { lat: number; lng: number }): Promise<void>;
+  setNativeLocation(opts: { lat: number; lng: number; capturedAt?: number; accuracy?: number }): Promise<void>;
   notifyRequests(opts: { count: number; title?: string; body?: string }): Promise<void>;
   clearRequestsNotification(): Promise<void>;
   hasNotificationPermission(): Promise<NotificationPermissionResult>;
@@ -84,9 +84,9 @@ export async function clearDriverSession(): Promise<void> {
 }
 
 /** Última ubicación conocida para el heartbeat nativo en segundo plano. */
-export async function updateDriverNativeLocation(lat: number, lng: number): Promise<void> {
+export async function updateDriverNativeLocation(lat: number, lng: number, capturedAt?: number, accuracy?: number): Promise<void> {
   if (!isAndroid()) return;
-  try { await DriverMode.setNativeLocation({ lat, lng }); } catch { /* sin plugin */ }
+  try { await DriverMode.setNativeLocation({ lat, lng, capturedAt, accuracy }); } catch { /* sin plugin */ }
 }
 
 /** Notificación local de solicitud (funciona aunque la app esté en otra app). */

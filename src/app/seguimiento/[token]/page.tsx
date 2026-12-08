@@ -76,7 +76,7 @@ export default function SharedTripPage() {
                 target="_blank" rel="noopener noreferrer"
                 style={{ ...card, display: 'block', textAlign: 'center', fontWeight: 800, color: '#2563eb', textDecoration: 'none' }}
               >
-                📍 Ver ubicación en vivo del conductor
+                📍 Ver última ubicación disponible del conductor
               </a>
             )}
           </>

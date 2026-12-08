@@ -9,6 +9,7 @@ import ActiveOrders from '../../components/ActiveOrders';
 import RatingModal from '@/components/RatingModal';
 import { routePinHtml, PIN_A_COLOR, PIN_B_COLOR, PIN_W, PIN_H } from '@/lib/mapPins';
 import { themeTile, createVehicleMarker, vehicleKindFrom } from '@/lib/mapVehicle';
+import { trackingLocationQuality } from '@/lib/liveLocation';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -17,8 +18,9 @@ interface LatLng { lat: number; lng: number }
 const NAV_STATUSES = ['accepted', 'picking_up', 'at_pickup', 'in_transit'];
 
 function toLL(lat: unknown, lng: unknown): LatLng | null {
+  if (lat == null || lng == null) return null;
   const a = Number(lat), b = Number(lng);
-  return Number.isFinite(a) && Number.isFinite(b) && (a !== 0 || b !== 0) ? { lat: a, lng: b } : null;
+  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a) <= 90 && Math.abs(b) <= 180 && (a !== 0 || b !== 0) ? { lat: a, lng: b } : null;
 }
 
 function openExternal(navApp: string, p: LatLng) {
@@ -42,7 +44,8 @@ export default function DriverNavegarPage() {
   const [order, setOrder] = useState<any>(null);
   const [rateOrder, setRateOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [route, setRoute] = useState<{ distKm: number; etaMin: number; estimated: boolean } | null>(null);
+  const [fetchError, setFetchError] = useState('');
+  const [route, setRoute] = useState<{ distKm: number; etaMin: number | null; estimated: boolean } | null>(null);
   const [clock, setClock] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setClock(Date.now()), 10_000);
@@ -62,28 +65,34 @@ export default function DriverNavegarPage() {
   const routeRequestRef = useRef(0);
   const [mapReady, setMapReady] = useState(false);
   const [mapFull, setMapFull] = useState(false);
+  const [routeRetry, setRouteRetry] = useState(0);
   useEffect(() => () => { routeRequestRef.current += 1; }, []);
 
   const fetchOrder = useCallback(async () => {
     if (!email) return;
     try {
       const res = await authFetch(`/api/orders?driver_email=${encodeURIComponent(email)}`);
-      if (!res.ok) return;
+      if (!res.ok) throw new Error('No se pudo actualizar el viaje.');
       const data = await res.json();
       const found = Array.isArray(data) ? data.find((o: any) => o.id === id) : null;
       if (found && !['cancelled', 'driver_cancelled', 'delivered', 'failed', 'returned'].includes(found.status)) {
         setOrder(found);
+        setFetchError('');
         return;
       }
       // Terminó: si fue entregado y aún no calificó al cliente, se pide la calificación antes de volver
       const one = await authFetch(`/api/orders?id=${encodeURIComponent(id)}`);
-      const done = one.ok ? await one.json() : null;
+      if (!one.ok) throw new Error('No se pudo comprobar el estado del viaje.');
+      const done = await one.json();
       if (done && ['delivered', 'commission_charged', 'client_confirmed'].includes(done.status) && done.client_rating == null) {
         setRateOrder(done);
         return;
       }
       router.replace('/driver');
-    } catch { /* se reintenta */ } finally {
+    } catch (error) {
+      console.warn('[driver/navegar] Error al actualizar el viaje:', error);
+      setFetchError('No se pudo actualizar el viaje. Revisá tu conexión.');
+    } finally {
       setLoading(false);
     }
   }, [email, id, router]);
@@ -92,6 +101,11 @@ export default function DriverNavegarPage() {
     fetchOrder();
     const t = setInterval(() => { if (!rateOrder) fetchOrder(); }, 5000);
     return () => clearInterval(t);
+  }, [fetchOrder, rateOrder]);
+  useEffect(() => {
+    const refresh = () => { if (document.visibilityState === 'visible' && !rateOrder) void fetchOrder(); };
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
   }, [fetchOrder, rateOrder]);
 
   // Mapa Leaflet (sin WebGL), igual que el seguimiento del cliente
@@ -126,7 +140,8 @@ export default function DriverNavegarPage() {
   }, []);
 
   const status: string = order?.status ?? '';
-  const toPickup = status === 'accepted' || status === 'picking_up';
+  const toPickup = status === 'accepted' || status === 'picking_up' || status === 'at_pickup';
+  const locationQuality = trackingLocationQuality(driverPos?.capturedAt, driverPos?.accuracy, clock);
 
   // Destino actual: recogida primero; luego la próxima parada pendiente o el destino final
   const pendingStop = (order?.order_stops || [])
@@ -168,10 +183,11 @@ export default function DriverNavegarPage() {
 
     if (!driverPos || !tgt) return;
     // Solo recalcula la ruta si cambió el destino o el conductor se movió ~100 m
-    const key = `${toPickup ? 'A' : 'B'}|${targetKey}|${driverPos.lat.toFixed(3)},${driverPos.lng.toFixed(3)}`;
+    const key = `${toPickup ? 'A' : 'B'}|${targetKey}|${driverPos.lat.toFixed(3)},${driverPos.lng.toFixed(3)}|${routeRetry}`;
     if (key === lastRouteKey.current) return;
     lastRouteKey.current = key;
     const requestId = ++routeRequestRef.current;
+    setRoute(null);
 
     (async () => {
       let coords: [number, number][] = [[driverPos.lat, driverPos.lng], [tgt.lat, tgt.lng]];
@@ -188,18 +204,23 @@ export default function DriverNavegarPage() {
             coords = json.coords.map((c: LatLng) => [Number(c.lat), Number(c.lng)] as [number, number]);
             ok = true;
             if (routeRequestRef.current !== requestId || mapRef.current !== map) return;
+            const duration = Number(json.duration_seconds);
             setRoute({
               distKm: Number(json.distance_meters || 0) / 1000 || haversineKm(driverPos.lat, driverPos.lng, tgt.lat, tgt.lng),
-              etaMin: Math.max(1, Math.round(Number(json.duration_seconds || 0) / 60)),
+              etaMin: Number.isFinite(duration) && duration > 0 ? Math.max(1, Math.round(duration / 60)) : null,
               estimated: false,
             });
           }
+        } else {
+          console.warn('[driver/navegar] No se pudo calcular la ruta:', r.status);
         }
-      } catch { /* línea recta */ }
+      } catch (error) {
+        console.warn('[driver/navegar] No se pudo calcular la ruta:', error);
+      }
       if (routeRequestRef.current !== requestId || mapRef.current !== map) return;
       if (!ok) {
         const d = haversineKm(driverPos.lat, driverPos.lng, tgt.lat, tgt.lng);
-        setRoute({ distKm: d, etaMin: Math.max(1, Math.round(d * 2.5)), estimated: true });
+        setRoute({ distKm: d, etaMin: null, estimated: true });
       }
       if (lineRef.current) map.removeLayer(lineRef.current);
       lineRef.current = L.layerGroup([
@@ -210,7 +231,7 @@ export default function DriverNavegarPage() {
         fittedRef.current = true;
       }
     })();
-  }, [mapReady, driverPos, targetKey, toPickup, order?.vehicle_type]);
+  }, [mapReady, driverPos, targetKey, toPickup, order?.vehicle_type, routeRetry]);
 
   // Al cambiar de tramo (recogida → entrega) se vuelve a encuadrar
   useEffect(() => { fittedRef.current = false; }, [toPickup]);
@@ -227,9 +248,10 @@ export default function DriverNavegarPage() {
       <div style={{ flex: 1, position: 'relative', minHeight: 0 }}>
         <div ref={mapDivRef} style={{ position: 'absolute', inset: 0 }} />
 
-        {route && (
+        {route && locationQuality === 'fresh' && (
           <div style={{ position: 'absolute', left: 12, right: 68, top: 'calc(env(safe-area-inset-top, 0px) + 12px)', zIndex: 1001, background: '#111827', color: '#fff', borderRadius: 14, padding: '10px 14px', boxShadow: '0 2px 10px rgba(0,0,0,0.3)', fontWeight: 900, fontSize: '1.3rem', lineHeight: 1.1, textAlign: 'center' }}>
-            {route.estimated ? 'Aprox. ' : ''}{route.etaMin} min <span style={{ color: '#9ca3af', fontWeight: 800 }}>· {route.distKm < 1 ? `${Math.round(route.distKm * 1000)} m` : `${route.distKm.toFixed(1)} km`}</span>
+            {route.etaMin === null ? 'Tiempo no disponible' : `${route.etaMin} min aprox.`} <span style={{ color: '#9ca3af', fontWeight: 800 }}>· {route.estimated ? 'línea recta ' : ''}{route.distKm < 1 ? `${Math.round(route.distKm * 1000)} m` : `${route.distKm.toFixed(1)} km`}</span>
+            {route.etaMin === null && <button type="button" onClick={() => setRouteRetry(value => value + 1)} style={{ display: 'block', margin: '6px auto 0', fontSize: '0.8rem', textDecoration: 'underline' }}>Reintentar ruta</button>}
           </div>
         )}
 
@@ -256,15 +278,19 @@ export default function DriverNavegarPage() {
             Esperando señal GPS…
           </div>
         )}
-        {driverPos?.capturedAt && clock - driverPos.capturedAt > 45_000 && mapReady && (
+        {driverPos && locationQuality !== 'fresh' && mapReady && (
           <div role="status" style={{ position: 'absolute', bottom: 28, left: 12, zIndex: 1001, background: 'rgba(0,0,0,0.75)', color: '#f59e0b', borderRadius: 12, padding: '8px 14px', fontSize: '0.75rem', fontWeight: 600 }}>
-            Ubicación sin actualizar. Revisá la señal GPS.
+            {locationQuality === 'poor' ? 'Señal GPS imprecisa.' : 'Ubicación sin actualizar. Revisá la señal GPS.'}
           </div>
         )}
       </div>
 
       <div style={{ display: mapFull ? 'none' : undefined, flexShrink: 0, background: 'var(--sheet-bg, #fff)', borderRadius: '22px 22px 0 0', marginTop: -18, position: 'relative', zIndex: 1002, boxShadow: '0 -6px 20px rgba(0,0,0,0.25)', maxHeight: '60dvh', overflowY: 'auto', padding: '8px 14px calc(env(safe-area-inset-bottom, 0px) + 16px)' }}>
         <div style={{ width: 40, height: 4, borderRadius: 4, background: 'var(--border-strong, #d1d5db)', margin: '0 auto 12px' }} />
+        {fetchError && <div role="alert" style={{ color: '#b45309', fontSize: '0.8rem', marginBottom: 8 }}>
+          {fetchError} {order && 'Se muestra la última información disponible.'}{' '}
+          <button type="button" onClick={() => void fetchOrder()} style={{ textDecoration: 'underline', fontWeight: 700 }}>Reintentar</button>
+        </div>}
 
         {loading ? (
           <div style={{ textAlign: 'center', padding: 16, color: 'var(--text-muted)' }}>Cargando…</div>
@@ -274,7 +300,7 @@ export default function DriverNavegarPage() {
           <>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
               <div style={{ flex: 1, minWidth: 0, fontWeight: 800, fontSize: '1.05rem', color: 'var(--text-primary)' }}>
-                {!route && 'Calculando ruta…'}
+                {status === 'at_pickup' ? 'En punto de recogida' : toPickup ? 'Hacia recogida' : 'Hacia destino'}
               </div>
               {target && (
                 <button

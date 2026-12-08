@@ -12,6 +12,11 @@ const sb = new Proxy({} as SupabaseClient, {
   get(_t, p) { _sb ??= createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!); return (_sb as any)[p]; },
 });
 
+function missingCaptureColumns(error: { code?: string; message?: string } | null) {
+  return !!error && (error.code === '42703' || error.code === 'PGRST204')
+    && /captured_at|accuracy_meters/.test(error.message ?? '');
+}
+
 // GET /api/driver-location?job_id=X  → { lat, lng, updated_at } | null
 // Requires auth: caller must be the driver themselves, or a client with an active job assigned to that driver.
 export async function GET(req: Request) {
@@ -35,11 +40,18 @@ export async function GET(req: Request) {
       const isDriver = order.accepted_by.toLowerCase() === caller.email;
       const isClient = order.client_email?.toLowerCase() === caller.email;
       if (!isDriver && !isClient) return unauthorized('No autorizado');
-      const { data: loc } = await sb
+      let { data: loc, error } = await sb
         .from('driver_locations')
-        .select('lat, lng, updated_at')
+        .select('lat, lng, updated_at, captured_at, accuracy_meters')
         .eq('driver_email', order.accepted_by)
         .maybeSingle();
+      if (missingCaptureColumns(error)) {
+        const legacy = await sb.from('driver_locations').select('lat, lng, updated_at')
+          .eq('driver_email', order.accepted_by).maybeSingle();
+        loc = legacy.data ? { ...legacy.data, captured_at: null, accuracy_meters: null } : null;
+        error = legacy.error;
+      }
+      if (error) return serverError(error, 'driver-location');
       return NextResponse.json(loc ?? null);
     }
 
@@ -92,7 +104,7 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json();
-    const { job_id, lat, lng } = body || {};
+    const { job_id, lat, lng, captured_at, accuracy_meters } = body || {};
 
     if (lat == null || lng == null) {
       return NextResponse.json({ error: 'Missing fields: lat, lng' }, { status: 400 });
@@ -104,18 +116,34 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Invalid coordinates' }, { status: 400 });
     }
 
-    const { error } = await sb
+    const capturedMs = captured_at == null ? null : Number(captured_at);
+    if (capturedMs !== null && (!Number.isFinite(capturedMs) || capturedMs <= 0 || capturedMs > Date.now() + 30_000)) {
+      return NextResponse.json({ error: 'Invalid capture time' }, { status: 400 });
+    }
+    const accuracy = accuracy_meters == null ? null : Number(accuracy_meters);
+    if (accuracy !== null && (!Number.isFinite(accuracy) || accuracy < 0)) {
+      return NextResponse.json({ error: 'Invalid accuracy' }, { status: 400 });
+    }
+    const location = {
+      driver_email: user.email,
+      job_id: job_id ?? null,
+      lat: latN,
+      lng: lngN,
+      updated_at: new Date().toISOString(),
+    };
+    let { error } = await sb
       .from('driver_locations')
       .upsert(
         {
-          driver_email: user.email,  // always from token
-          job_id: job_id ?? null,
-          lat: latN,
-          lng: lngN,
-          updated_at: new Date().toISOString(),
+          ...location,
+          captured_at: capturedMs === null ? null : new Date(capturedMs).toISOString(),
+          accuracy_meters: accuracy,
         },
         { onConflict: 'driver_email' }
       );
+    if (missingCaptureColumns(error)) {
+      ({ error } = await sb.from('driver_locations').upsert(location, { onConflict: 'driver_email' }));
+    }
 
     if (error) return serverError(error);
     return NextResponse.json({ ok: true });

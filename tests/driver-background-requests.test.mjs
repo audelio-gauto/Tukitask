@@ -229,7 +229,7 @@ test('el puente nativo publica sesión, insignia, permisos y ubicación', async 
   const source = await read('src/lib/driverMode.ts');
   for (const method of [
     'setBubble({ enabled })', 'setBubbleBadge({ count })', 'setSession(payload)',
-    'clearSession()', 'setNativeLocation({ lat, lng })', 'requestNotificationPermission()',
+    'clearSession()', 'setNativeLocation({ lat, lng, capturedAt, accuracy })', 'requestNotificationPermission()',
   ]) assert.ok(source.includes(method), `falta ${method}`);
 
   const plugin = await read('android/app/src/main/java/com/tukitask/app/DriverModePlugin.java');

@@ -9,7 +9,7 @@ async function load(path) {
   return import(`data:text/javascript,${encodeURIComponent(js)}`);
 }
 
-const { normalizeLiveLocation, isNewerLocation, isFreshLocation, shouldUseStoredLocation } = await load('../src/lib/liveLocation.ts');
+const { normalizeLiveLocation, isNewerLocation, isFreshLocation, shouldUseStoredLocation, trackingLocationQuality, canAlertArrival } = await load('../src/lib/liveLocation.ts');
 const { createVehicleMarker } = await load('../src/lib/mapVehicle.ts');
 const now = 1_800_000_000_000;
 
@@ -45,6 +45,19 @@ test('GPS fixes must be fresh and newer than the last accepted fix', () => {
   assert.equal(isNewerLocation(first, first), false);
   assert.equal(isNewerLocation(newer, first), true);
   assert.equal(normalizeLiveLocation({ lat: 1, lng: 2 }, now).capturedAt, now);
+});
+
+test('tracking distinguishes unknown, stale and imprecise fixes and gates arrival alerts', () => {
+  assert.equal(trackingLocationQuality(null, undefined, now), 'unknown');
+  assert.equal(trackingLocationQuality(now + 30_001, 5, now), 'unknown');
+  assert.equal(trackingLocationQuality(now - 90_001, 5, now), 'stale');
+  assert.equal(trackingLocationQuality(now - 90_000, 101, now), 'poor');
+  assert.equal(trackingLocationQuality(now - 90_000, 50, now), 'fresh');
+  assert.equal(canAlertArrival(now - 30_000, 50, now), true);
+  assert.equal(canAlertArrival(now - 30_001, 50, now), false);
+  assert.equal(canAlertArrival(now, 51, now), false);
+  assert.equal(canAlertArrival(now, undefined, now), false);
+  assert.equal(canAlertArrival(null, 5, now), false);
 });
 
 test('vehicle uses reliable heading, shortest turn, and keeps orientation while stopped', () => {

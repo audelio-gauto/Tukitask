@@ -83,6 +83,21 @@ no una asignación ni una garantía de que el conductor acepte. Los tiempos
 mostrados son estimaciones, y una ubicación reciente no confirma por sí sola el
 estado de disponibilidad. El mapa de inicio conserva su radio de 8 km.
 
+En un viaje asignado, el conductor y el cliente pueden ver la ruta y usar los
+controles de seguimiento existentes. La ubicación GPS lleva la hora real de
+captura, separada del contacto periódico con el servidor: si es antigua,
+imprecisa o no tiene hora confirmada, el seguimiento lo indica y no presenta
+un tiempo de llegada como actualizado. Los avisos de proximidad requieren una
+lectura reciente con precisión suficiente; una línea recta no garantiza una
+ruta vial. Google Maps y Waze siguen disponibles para navegación guiada.
+
+Para conservar la hora GPS en el respaldo de base de datos, aplicar
+`sql/migrations/128_driver_location_capture.sql` en Supabase. Sin ella los
+viajes continúan, pero la ubicación almacenada no puede confirmarse como reciente
+y el tiempo de llegada solo se muestra con una señal en vivo confiable. La
+mejora del heartbeat nativo requiere una nueva versión instalada del APK;
+los APK anteriores siguen funcionando, pero su hora GPS puede ser desconocida.
+
 Al cambiar a desconectado, el driver deja de recibir sonidos de nuevas
 solicitudes y el servidor lo excluye de la búsqueda y la bandeja. Los avisos de
 viajes activos no se desactivan. El formulario del cliente intenta actualizarse

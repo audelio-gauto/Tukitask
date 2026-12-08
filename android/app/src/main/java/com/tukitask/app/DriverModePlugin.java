@@ -142,9 +142,16 @@ public class DriverModePlugin extends Plugin {
             call.reject("coordenadas inválidas");
             return;
         }
+        Long capturedAt = call.getLong("capturedAt");
+        if (capturedAt == null) {
+            Double capturedValue = call.getDouble("capturedAt");
+            capturedAt = capturedValue == null ? 0L : capturedValue.longValue();
+        }
         sessionPrefs().edit()
                 .putString(DriverBackgroundService.KEY_LAT, String.valueOf(lat))
                 .putString(DriverBackgroundService.KEY_LNG, String.valueOf(lng))
+                .putString(DriverBackgroundService.KEY_CAPTURED_AT, String.valueOf(capturedAt))
+                .putString(DriverBackgroundService.KEY_ACCURACY, String.valueOf(call.getDouble("accuracy", -1.0)))
                 .apply();
         call.resolve();
     }
