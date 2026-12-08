@@ -1127,10 +1127,12 @@ export default function ProductDetailPage() {
                 <div className="tnd-pdp2-qty-ctrl">
                   <button className="tnd-pdp2-qty-btn"
                     onClick={() => setQuantity(clampQty(quantity - 1))}
+                    aria-label="Reducir cantidad"
                     disabled={quantity <= 1}>−</button>
                   <span className="tnd-pdp2-qty-val">{quantity}</span>
                   <button className="tnd-pdp2-qty-btn"
                     onClick={() => setQuantity(clampQty(quantity + 1))}
+                    aria-label="Aumentar cantidad"
                     disabled={quantity >= p.stock}>+</button>
                 </div>
                 {quantity > 1 && (

@@ -175,6 +175,7 @@ function TiendaHeader({
   const [searchVal, setSearchVal]     = useState('');
   const [searchOpen, setSearchOpen]   = useState(false);
   const [suggestions, setSuggestions] = useState<Sugg[]>([]);
+  const [suggestionsError, setSuggestionsError] = useState(false);
   const [suggIdx, setSuggIdx]         = useState(-1);
   const [greeting, setGreeting]       = useState('');
   const inputRef    = useRef<HTMLInputElement>(null);
@@ -204,6 +205,7 @@ function TiendaHeader({
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setSuggestions([]);
         setSuggIdx(-1);
+        setSearchOpen(false);
       }
     };
     document.addEventListener('mousedown', handler);
@@ -234,11 +236,36 @@ function TiendaHeader({
     setSuggIdx(-1);
   }, []);
 
+  useEffect(() => {
+    const query = searchVal.trim();
+    if (!searchOpen || query.length < 2) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/tienda/products?q=${encodeURIComponent(query)}&limit=5`, { signal: controller.signal });
+        if (!response.ok) throw new Error('No se pudieron cargar las sugerencias');
+        const data: { products: Array<{ id: string; name: string; price: number }> } = await response.json();
+        if (!controller.signal.aborted) {
+          setSuggestions(data.products.map(product => ({
+            type: 'product', label: product.name, sub: gs(product.price), emoji: '📦',
+            href: `/tienda/producto/${product.id}`,
+          })));
+          setSuggestionsError(false);
+          setSuggIdx(-1);
+        }
+      } catch {
+        if (!controller.signal.aborted) setSuggestionsError(true);
+      }
+    }, 300);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [searchVal, searchOpen]);
+
   /* Navigate suggestion or search */
   const doSearch = useCallback((overrideQ?: string) => {
     const q = (overrideQ ?? searchVal).trim();
     setSuggestions([]);
     setSuggIdx(-1);
+    setSearchOpen(false);
     inputRef.current?.blur();
     if (!q) { router.push('/tienda'); return; }
     saveRecent(q);
@@ -265,6 +292,7 @@ function TiendaHeader({
       if (suggIdx >= 0 && suggestions[suggIdx]) {
         router.push(suggestions[suggIdx].href);
         setSuggestions([]);
+        setSearchOpen(false);
         inputRef.current?.blur();
       } else {
         doSearch();
@@ -272,11 +300,12 @@ function TiendaHeader({
     } else if (e.key === 'Escape') {
       setSuggestions([]);
       setSuggIdx(-1);
+      setSearchOpen(false);
       inputRef.current?.blur();
     }
   };
 
-  const showDrop = searchOpen && suggestions.length > 0;
+  const showDrop = searchOpen && (suggestions.length > 0 || suggestionsError);
 
   return (
     <>
@@ -311,13 +340,15 @@ function TiendaHeader({
               className="tnd-header-search-input"
               placeholder="Estoy buscando..."
               value={searchVal}
-              onChange={e => { setSearchVal(e.target.value); computeSuggestions(e.target.value); }}
+              onChange={e => { setSearchVal(e.target.value); setSuggestionsError(false); computeSuggestions(e.target.value); }}
               onFocus={() => { setSearchOpen(true); computeSuggestions(searchVal); }}
               onKeyDown={handleKeyDown}
               autoComplete="off"
               aria-label="Buscar productos"
+              role="combobox"
               aria-autocomplete="list"
               aria-expanded={showDrop}
+              aria-controls={showDrop ? 'tnd-autocomplete-list' : undefined}
             />
             {searchVal && (
               <button
@@ -331,15 +362,15 @@ function TiendaHeader({
 
           {/* Autocomplete dropdown */}
           {showDrop && (
-            <ul className="tnd-autocomplete" role="listbox">
+            <ul id="tnd-autocomplete-list" className="tnd-autocomplete" role="listbox">
               {suggestions.map((s, i) => (
                 <li
-                  key={`${s.type}-${s.label}`}
+                  key={`${s.type}-${s.href}`}
                   className={`tnd-autocomplete-item${i === suggIdx ? ' tnd-autocomplete-item--active' : ''}`}
                   role="option"
                   aria-selected={i === suggIdx}
                   onMouseDown={e => e.preventDefault()}
-                  onClick={() => { setSearchVal(s.label); doSearch(s.label); router.push(s.href); setSuggestions([]); }}
+                  onClick={() => { setSearchVal(s.label); setSuggestions([]); setSearchOpen(false); inputRef.current?.blur(); router.push(s.href); }}
                 >
                   <span className="tnd-autocomplete-emoji">
                     {s.type === 'recent'
@@ -358,12 +389,14 @@ function TiendaHeader({
                   )}
                 </li>
               ))}
+              {suggestionsError && <li className="tnd-autocomplete-item" role="status">No se pudieron cargar sugerencias. Podés buscar igualmente.</li>}
               {searchVal.trim() && (
                 <li
                   className="tnd-autocomplete-item tnd-autocomplete-item--all"
                   onMouseDown={e => e.preventDefault()}
                   onClick={() => doSearch()}
                   role="option"
+                  aria-selected="false"
                 >
                   <span className="tnd-autocomplete-emoji">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>

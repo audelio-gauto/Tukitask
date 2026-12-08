@@ -8,6 +8,8 @@ import { authFetch } from '@/lib/authFetch';
 import { gs } from './data';
 import { supabase } from '@/lib/supabaseClient';
 import type { DbProduct } from '@/types/market';
+import CatalogFilters from './CatalogFilters';
+import { appendCatalogFilters, defaultCatalogFilters, type CatalogFiltersValue } from '@/lib/catalog-filters';
 
 const PRODUCT_PAGE_SIZE = 24;
 
@@ -23,6 +25,10 @@ function TiendaPageInner() {
   const [page, setPage] = useState(1);
   const [totalProducts, setTotalProducts] = useState(0);
   const [availableCategories, setAvailableCategories] = useState<string[]>([]);
+  const [filters, setFilters] = useState<CatalogFiltersValue>(defaultCatalogFilters);
+  const [productsError, setProductsError] = useState(false);
+  const [productsRetry, setProductsRetry] = useState(0);
+  const [autoScrollPaused, setAutoScrollPaused] = useState(false);
   const storesRef    = useRef<HTMLDivElement>(null);
   const featuredRef  = useRef<HTMLDivElement>(null);
   const offersRef    = useRef<HTMLDivElement>(null);
@@ -123,8 +129,10 @@ function TiendaPageInner() {
     });
     if (search.trim()) params.set('q', search.trim());
     if (activeCategory !== 'Todos') params.set('category', activeCategory);
+    appendCatalogFilters(params, filters);
 
     setProductsLoading(true);
+    setProductsError(false);
     fetch(`/api/tienda/products?${params}`, { signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw new Error('No se pudieron cargar los productos');
@@ -140,6 +148,7 @@ function TiendaPageInner() {
         if (!controller.signal.aborted) {
           setDbProducts([]);
           setTotalProducts(0);
+          setProductsError(true);
         }
       })
       .finally(() => {
@@ -147,7 +156,7 @@ function TiendaPageInner() {
       });
 
     return () => controller.abort();
-  }, [search, activeCategory, page]);
+  }, [search, activeCategory, page, filters, productsRetry]);
 
   useEffect(() => {
     fetch('/api/tienda/products?limit=12')
@@ -335,6 +344,7 @@ function TiendaPageInner() {
 
   /* auto-scroll carousels */
   useEffect(() => {
+    if (autoScrollPaused || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const advance = (el: HTMLDivElement | null) => {
       if (!el) return;
       if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 4) {
@@ -347,35 +357,43 @@ function TiendaPageInner() {
     const fEl = featuredRef.current;
     let t1: ReturnType<typeof setInterval>;
     let t2: ReturnType<typeof setInterval>;
-    const startS = () => { t1 = setInterval(() => advance(sEl), 3200); };
+    const startS = () => { clearInterval(t1); if (!sEl?.contains(document.activeElement)) t1 = setInterval(() => advance(sEl), 3200); };
     const stopS  = () => clearInterval(t1);
-    const startF = () => { t2 = setInterval(() => advance(fEl), 2800); };
+    const startF = () => { clearInterval(t2); if (!fEl?.contains(document.activeElement)) t2 = setInterval(() => advance(fEl), 2800); };
     const stopF  = () => clearInterval(t2);
     startS(); startF();
     sEl?.addEventListener('mouseenter', stopS);
     sEl?.addEventListener('mouseleave', startS);
+    sEl?.addEventListener('focusin', stopS);
+    sEl?.addEventListener('focusout', startS);
     sEl?.addEventListener('touchstart',  stopS,  { passive: true });
     sEl?.addEventListener('touchend',    startS, { passive: true });
     fEl?.addEventListener('mouseenter', stopF);
     fEl?.addEventListener('mouseleave', startF);
+    fEl?.addEventListener('focusin', stopF);
+    fEl?.addEventListener('focusout', startF);
     fEl?.addEventListener('touchstart',  stopF,  { passive: true });
     fEl?.addEventListener('touchend',    startF, { passive: true });
     return () => {
       clearInterval(t1); clearInterval(t2);
       sEl?.removeEventListener('mouseenter', stopS);
       sEl?.removeEventListener('mouseleave', startS);
+      sEl?.removeEventListener('focusin', stopS);
+      sEl?.removeEventListener('focusout', startS);
       sEl?.removeEventListener('touchstart', stopS);
       sEl?.removeEventListener('touchend',   startS);
       fEl?.removeEventListener('mouseenter', stopF);
       fEl?.removeEventListener('mouseleave', startF);
+      fEl?.removeEventListener('focusin', stopF);
+      fEl?.removeEventListener('focusout', startF);
       fEl?.removeEventListener('touchstart', stopF);
       fEl?.removeEventListener('touchend',   startF);
     };
-  }, []);
+  }, [autoScrollPaused]);
 
   interface DisplayProduct {
     id: string; vendorName: string; vendorId: string; vendorEmail: string; name: string; category: string;
-    emoji: string; image?: string | null; price: number; floorPrice: number; stock: number;
+    emoji: string; image?: string | null; price: number; floorPrice: number; stock: number; negotiable: boolean;
     shortDescription?: string | null; avgRating?: number | null; reviewCount?: number;
   }
 
@@ -383,7 +401,7 @@ function TiendaPageInner() {
     id: p.id, vendorName: vendorNames[p.vendor_id] || (p.vendor_email?.split('@')[0] || 'Tienda'),
     vendorId: p.vendor_id, vendorEmail: p.vendor_email || '',
     name: p.name, category: p.category,
-    emoji: '📦', image: p.image, price: p.price, floorPrice: p.floor_price, stock: p.stock,
+    emoji: '📦', image: p.image, price: p.price, floorPrice: p.floor_price, stock: p.stock, negotiable: p.negotiable,
     shortDescription: p.short_description, avgRating: p.avg_rating, reviewCount: p.review_count,
   }));
 
@@ -391,7 +409,7 @@ function TiendaPageInner() {
     id: p.id, vendorName: vendorNames[p.vendor_id] || (p.vendor_email?.split('@')[0] || 'Tienda'),
     vendorId: p.vendor_id, vendorEmail: p.vendor_email || '',
     name: p.name, category: p.category,
-    emoji: '📦', image: p.image, price: p.price, floorPrice: p.floor_price, stock: p.stock,
+    emoji: '📦', image: p.image, price: p.price, floorPrice: p.floor_price, stock: p.stock, negotiable: p.negotiable,
     shortDescription: p.short_description, avgRating: p.avg_rating, reviewCount: p.review_count,
   }));
 
@@ -484,6 +502,9 @@ function TiendaPageInner() {
       <div>
         <div className="tnd-section-head">
           <h2 className="tnd-section-title">Tiendas destacadas</h2>
+          <button type="button" className="tnd-carousel-pause" aria-pressed={autoScrollPaused} onClick={() => setAutoScrollPaused(value => !value)}>
+            {autoScrollPaused ? 'Reanudar carruseles' : 'Pausar carruseles'}
+          </button>
         </div>
         <div className="tnd-carousel-wrap">
           <button className="tnd-carousel-btn tnd-carousel-prev" onClick={() => storesRef.current?.scrollBy({ left: -240, behavior: 'smooth' })} aria-label="Anterior">&#8249;</button>
@@ -539,10 +560,10 @@ function TiendaPageInner() {
           </div>          <button className="tnd-carousel-btn tnd-carousel-next" onClick={() => storesRef.current?.scrollBy({ left: 240, behavior: 'smooth' })} aria-label="Siguiente">&#8250;</button>        </div>
       </div>
 
-      {/* ── Productos más vendidos (carousel) ── */}
+      {/* ── Novedades (carousel) ── */}
       <div>
         <div className="tnd-section-head">
-          <h2 className="tnd-section-title">Productos más vendidos</h2>
+          <h2 className="tnd-section-title">Novedades</h2>
         </div>
         <div className="tnd-carousel-wrap">
           <button className="tnd-carousel-btn tnd-carousel-prev" onClick={() => featuredRef.current?.scrollBy({ left: -240, behavior: 'smooth' })} aria-label="Anterior">&#8249;</button>
@@ -559,14 +580,14 @@ function TiendaPageInner() {
                         <Image src={p.image} alt={p.name} fill style={{ objectFit: 'cover' }} unoptimized />
                       ) : p.emoji
                     }
-                    {p.floorPrice < p.price * 0.92 && (
+                    {p.negotiable && p.floorPrice < p.price * 0.92 && (
                       <span className="tnd-negoable-badge">🤝 Neg.</span>
                     )}
                   </div>
                 </Link>
                 <div className="tnd-product-body">
                   <div className="tnd-product-store">{p.vendorName}</div>
-                  <div className="tnd-product-name">{p.name}</div>
+                  <Link href={`/tienda/producto/${p.id}`} className="tnd-product-name" style={{ textDecoration: 'none' }}>{p.name}</Link>
                   {p.shortDescription && (
                     <div style={{ fontSize: '0.74rem', color: 'var(--tnd-text-muted)', lineHeight: 1.45, minHeight: 32, marginTop: 2, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                       {p.shortDescription}
@@ -576,8 +597,9 @@ function TiendaPageInner() {
                   <button
                     className={`tnd-product-action${added[p.id] ? ' tnd-added' : ''}`}
                     onClick={() => handleAddToCart(p)}
+                    disabled={p.stock <= 0}
                   >
-                    {added[p.id] ? '✓ Agregado' : 'Agregar'}
+                    {p.stock <= 0 ? 'Sin stock' : added[p.id] ? '✓ Agregado' : 'Agregar'}
                   </button>
                 </div>
               </div>
@@ -602,12 +624,14 @@ function TiendaPageInner() {
             <button
               key={c}
               className={`tnd-cat${activeCategory === c ? ' active' : ''}`}
+              aria-pressed={activeCategory === c}
               onClick={() => { setCategory(c); setPage(1); }}
             >
               {c}
             </button>
           ))}
         </div>
+        <CatalogFilters value={filters} onChange={next => { setFilters(next); setPage(1); }} />
 
         {/* Search bar */}
         {search && (
@@ -630,16 +654,24 @@ function TiendaPageInner() {
             <div className="tnd-empty-title">Cargando productos</div>
             <div className="tnd-empty-sub">Un momento por favor...</div>
           </div>
+        ) : productsError ? (
+          <div className="tnd-empty" role="alert">
+            <div className="tnd-empty-title">No pudimos cargar los productos</div>
+            <div className="tnd-empty-sub">Revisá tu conexión e intentá nuevamente.</div>
+            <button type="button" className="tnd-catalog-clear" onClick={() => setProductsRetry(value => value + 1)}>Reintentar</button>
+          </div>
         ) : filtered.length === 0 ? (
           <div className="tnd-empty">
             <div className="tnd-empty-icon">🔍</div>
             <div className="tnd-empty-title">No se encontraron productos</div>
-            <div className="tnd-empty-sub">Probá con otra búsqueda o categoría</div>
+            <div className="tnd-empty-sub">Probá con otra búsqueda o cambiá los filtros.</div>
+            <button type="button" className="tnd-catalog-clear" onClick={() => { setFilters(defaultCatalogFilters); setCategory('Todos'); setPage(1); }}>Limpiar filtros y categoría</button>
           </div>
         ) : (
           <div className="tnd-products-grid">
             {filtered.map(p => (
-              <Link key={p.id} href={`/tienda/producto/${p.id}`} className="tnd-product-card">
+              <div key={p.id} className="tnd-product-card">
+                <Link href={`/tienda/producto/${p.id}`} aria-label={`Ver ${p.name}`}>
                 <div
                   className="tnd-product-img"
                   style={{ background: `linear-gradient(135deg, var(--tnd-surface-2), var(--tnd-surface))` }}
@@ -648,13 +680,14 @@ function TiendaPageInner() {
                     ? <Image src={p.image} alt={p.name} fill style={{ objectFit: 'cover' }} unoptimized />
                     : p.emoji
                   }
-                  {p.floorPrice < p.price * 0.92 && vendorBotEnabledMap[p.vendorId] !== false && (
+                  {p.negotiable && p.floorPrice < p.price * 0.92 && vendorBotEnabledMap[p.vendorId] !== false && (
                     <span className="tnd-negoable-badge">🤝 Negociable</span>
                   )}
                 </div>
+                </Link>
                 <div className="tnd-product-body">
                   <div className="tnd-product-store">{p.vendorName}</div>
-                  <div className="tnd-product-name">{p.name}</div>
+                  <Link href={`/tienda/producto/${p.id}`} className="tnd-product-name tnd-card-title-link">{p.name}</Link>
                   {p.shortDescription && (
                     <div style={{ fontSize: '0.74rem', color: 'var(--tnd-text-muted)', lineHeight: 1.45, minHeight: 32, marginTop: 2, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                       {p.shortDescription}
@@ -670,13 +703,14 @@ function TiendaPageInner() {
                     </div>
                   )}
                   <div className="tnd-product-price">{gs(p.price)}</div>
-                  <div className="tnd-product-floor">Ofertá desde {gs(p.floorPrice)}</div>
+                  {p.stock <= 0 && <div className="tnd-product-stock">Sin stock</div>}
                   <div className="tnd-product-card-actions">
                     <Link href={`/tienda/producto/${p.id}`} className="tnd-product-action">Ver y ofertar</Link>
                     <button
                       className={`tnd-add-cart-btn${added[p.id] ? ' added' : ''}`}
                       onClick={e => { e.preventDefault(); handleAddToCart(p); }}
-                      aria-label="Agregar al carrito"
+                      aria-label={`Agregar ${p.name} al carrito`}
+                      disabled={p.stock <= 0}
                     >
                       {added[p.id]
                         ? <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
@@ -685,7 +719,7 @@ function TiendaPageInner() {
                     </button>
                   </div>
                 </div>
-              </Link>
+              </div>
             ))}
           </div>
         )}

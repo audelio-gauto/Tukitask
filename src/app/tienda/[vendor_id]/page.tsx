@@ -402,7 +402,7 @@ export default function VendorStorePage() {
                 {activeCfg.heroDescription}
               </p>
             );
-            if (blockId === 'reviews') return activeCfg.showReviewsStrip !== false ? (
+            if (blockId === 'reviews') return activeCfg.showReviewsStrip !== false && activeCfg.reviewsCount && activeCfg.reviewsCount !== '+127 clientes satisfechos' ? (
               <div key="reviews" style={{ ...bs, marginBottom: 24 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                   <div style={{ display: 'flex' }}>
@@ -411,10 +411,8 @@ export default function VendorStorePage() {
                     ))}
                   </div>
                   <div>
-                    <div style={{ display: 'flex', gap: 1, marginBottom: 2 }}>
-                      {'★★★★★'.split('').map((s, i) => <span key={i} style={{ color: acc, fontSize: '0.88rem' }}>{s}</span>)}
-                    </div>
-                    <div style={{ fontSize: '0.74rem', color: 'rgba(255,255,255,0.55)' }}>{activeCfg.reviewsCount ?? '+127 clientes satisfechos'}</div>
+                    <div style={{ fontSize: '0.74rem', color: 'rgba(255,255,255,0.72)' }}>{activeCfg.reviewsCount}</div>
+                    <div style={{ fontSize: '0.68rem', color: 'rgba(255,255,255,0.55)' }}>Información proporcionada por la tienda</div>
                   </div>
                 </div>
               </div>

@@ -1,11 +1,15 @@
 import { NextResponse } from 'next/server';
 import { sbAdmin } from '@/lib/apiAuth';
+import { parseCatalogFilters } from '@/lib/catalog-filters';
 
 // GET /api/tienda/products — public product listing with optional filters
 // ?q=        full-text search (name or category)
 // ?vendor_id= filter by vendor UUID
 // ?category=  filter by category
 // ?limit=     max results (default 60, max 100)
+// ?min_price= / ?max_price=  filter by price
+// ?in_stock=1 only products with stock
+// ?sort=      newest, price_asc or price_desc
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
 
@@ -19,6 +23,8 @@ export async function GET(req: Request) {
   const requestedPage = Number(searchParams.get('page') || '1');
   const page = Number.isFinite(requestedPage) ? Math.max(1, Math.min(100_000, Math.trunc(requestedPage))) : 1;
   const from = (page - 1) * limit;
+  const filters = parseCatalogFilters(searchParams);
+  if ('error' in filters) return NextResponse.json({ error: filters.error }, { status: 400 });
 
   const db = sbAdmin();
   let matchingStoreIds: string[] = [];
@@ -36,9 +42,14 @@ export async function GET(req: Request) {
   let query = db
     .from('products')
     .select('id, vendor_id, vendor_email, name, category, price, floor_price, stock, image, short_description, negotiable', { count: 'exact' })
-    .eq('status', 'published')
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false });
+    .eq('status', 'published');
+
+  if (filters.sort === 'newest') {
+    query = query.order('created_at', { ascending: false });
+  } else {
+    query = query.order('price', { ascending: filters.sort === 'price_asc' });
+  }
+  query = query.order('id', { ascending: false });
 
   if (q) {
     const searchFilters = [
@@ -51,6 +62,9 @@ export async function GET(req: Request) {
   }
   if (vendorId)                   query = query.eq('vendor_id', vendorId);
   if (category && category !== 'Todos') query = query.eq('category', category);
+  if (filters.minPrice !== null) query = query.gte('price', filters.minPrice);
+  if (filters.maxPrice !== null) query = query.lte('price', filters.maxPrice);
+  if (filters.inStock) query = query.gt('stock', 0);
 
   const [{ data, count, error }, taxonomyResult] = await Promise.all([
     query.range(from, from + limit - 1),
