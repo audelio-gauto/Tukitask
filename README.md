@@ -56,6 +56,15 @@ de calificación se muestra la de finalización. Sin la migración, la pantalla
 usa un modo compatible que carga todo el historial para filtrar y paginar y no
 registra fechas nuevas; el dashboard muestra un aviso en ese caso.
 
+En «Métricas técnicas» se muestran contadores acumulados de la caché de mapas
+para geocodificación directa, búsqueda de lugares, geocodificación inversa y
+rutas. El porcentaje se calcula como aciertos entre aciertos y consultas sin
+coincidencia; «Sin registros» indica que no hay consultas contabilizadas. La
+pantalla consulta cada 15 segundos sin generar alertas; los procesos que llaman
+la API sin `passive=1` conservan la evaluación de alertas existente. Limpiar
+métricas o alertas elimina únicamente los contadores seleccionados, no la
+caché ni las notificaciones ya enviadas. El servicio requiere Redis configurado.
+
 ## Radio de recogida de drivers
 
 El filtro de solicitudes permite elegir entre 1 y 50 km en línea recta desde la

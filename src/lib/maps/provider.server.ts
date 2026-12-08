@@ -76,12 +76,11 @@ async function cacheGet(key: string) {
   try {
     const raw = await redisClient.get(key)
     if (raw) {
-      // metric: cache hit
-      try { incrementMetric(`metrics:cache:hit:${key.split(':')[0] || 'generic'}`) } catch (e) {}
-      return JSON.parse(raw as string)
+      const cached = typeof raw === 'string' ? JSON.parse(raw) : raw
+      void incrementMetric(`metrics:cache:hit:${key.split(':')[0] || 'generic'}`)
+      return cached
     }
-    // metric: cache miss
-    try { incrementMetric(`metrics:cache:miss:${key.split(':')[0] || 'generic'}`) } catch (e) {}
+    void incrementMetric(`metrics:cache:miss:${key.split(':')[0] || 'generic'}`)
     return null
   } catch (err) {
     console.warn('Redis get failed', err)
@@ -93,7 +92,7 @@ async function cacheSet(key: string, value: any, ttlSeconds: number) {
   if (!redisClient) return
   try {
     await redisClient.set(key, JSON.stringify(value), { ex: ttlSeconds })
-    try { incrementMetric(`metrics:cache:set:${key.split(':')[0] || 'generic'}`) } catch (e) {}
+    void incrementMetric(`metrics:cache:set:${key.split(':')[0] || 'generic'}`)
   } catch (err) {
     console.warn('Redis set failed', err)
   }

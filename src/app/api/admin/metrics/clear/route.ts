@@ -9,8 +9,14 @@ export async function POST(req: Request) {
   const isStaticToken = staticToken && authHeader === `Bearer ${staticToken}`;
   if (!admin && !isStaticToken) return unauthorized();
 
-  const body = await req.json().catch(() => ({}))
-  const type = body?.type || 'all' // all | metrics | alerts
+  let body: { type?: string }
+  try { body = await req.json() } catch {
+    return NextResponse.json({ error: 'Solicitud inválida.' }, { status: 400 })
+  }
+  const type = body?.type ?? 'all'
+  if (type !== 'all' && type !== 'metrics' && type !== 'alerts') {
+    return NextResponse.json({ error: 'Tipo de limpieza inválido.' }, { status: 400 })
+  }
 
   const keysMetrics = [
     'metrics:cache:hit:geocode',
@@ -19,6 +25,12 @@ export async function POST(req: Request) {
     'metrics:cache:hit:directions',
     'metrics:cache:miss:directions',
     'metrics:cache:set:directions',
+    'metrics:cache:hit:geocode_search',
+    'metrics:cache:miss:geocode_search',
+    'metrics:cache:set:geocode_search',
+    'metrics:cache:hit:reverse_geocode',
+    'metrics:cache:miss:reverse_geocode',
+    'metrics:cache:set:reverse_geocode',
   ]
   const keysAlerts = [
     'alerts:geocode_low_hit_ratio',
