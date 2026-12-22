@@ -108,6 +108,29 @@ Aplicar `sql/migrations/123_driver_availability.sql` después de la migración 1
 y antes de desplegar esta versión. Los estados existentes se inicializan como
 disponibles por compatibilidad y se sincronizan al abrir el inicio del driver.
 
+## Privacidad de comprobantes y fotos
+
+Las fotos de servicio, los comprobantes de pago y las fotos de entrega se
+sirven mediante enlaces temporales de una hora. Los clientes y trabajadores
+asignados pueden acceder a los archivos de sus servicios; los técnicos también
+ven las fotos de las solicitudes pendientes que pueden recibir en su bandeja.
+Los comprobantes del marketplace se entregan al comprador y al vendedor del
+pedido y las fotos de entrega pueden consultarse desde administración.
+
+Para desplegar sin interrumpir estos flujos, desplegar primero este código y
+después aplicar `sql/migrations/129_private_service_and_delivery_photos.sql`
+en Supabase. Hasta aplicar la migración los depósitos anteriores pueden seguir
+expuestos. Verificar en Supabase que ambos depósitos sean privados y que no
+existan otras políticas que permitan lectura pública o global; comprobar además
+la migración 125 de permisos. Las URL antiguas quedan como referencias internas
+para conservar el historial: los enlaces públicos anteriores dejan de funcionar.
+Los enlaces temporales ya entregados pueden funcionar hasta que venzan. Probar
+la subida y visualización como cliente, driver, técnico, vendedor y admin,
+incluyendo pedidos antiguos, antes de habilitar el lanzamiento. Si una página
+permanece abierta más de una hora, actualizarla para renovar sus enlaces.
+
+La revisión de privacidad del GPS sigue pendiente antes del lanzamiento.
+
 ## Aplicación Android y retirada de la PWA
 
 La APK usa la aplicación web en vivo configurada en `capacitor.config.ts`.

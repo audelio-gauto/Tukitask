@@ -122,6 +122,7 @@ export default function SolicitarServicioPage() {
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
   const [photos, setPhotos] = useState<string[]>([]);
   const [photosUploading, setPhotosUploading] = useState(false);
+  const [photoError, setPhotoError] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('efectivo');
 
   // When / verified state
@@ -143,6 +144,7 @@ export default function SolicitarServicioPage() {
   const handlePhoto = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setPhotosUploading(true);
+    setPhotoError('');
     const uploaded: string[] = [];
     for (let i = 0; i < fileList.length; i++) {
       const file = fileList[i];
@@ -159,9 +161,11 @@ export default function SolicitarServicioPage() {
           body: JSON.stringify({ base64, mimeType: file.type }),
         });
         const json = await res.json();
-        if (json.url) uploaded.push(json.url);
-      } catch {
-        // skip failed uploads silently
+        if (!res.ok || !json.url) throw new Error(json.error || 'No se pudo subir la foto');
+        uploaded.push(json.url);
+      } catch (error) {
+        console.error('[servicio] Error al subir foto:', error);
+        setPhotoError('No se pudieron subir todas las fotos. Revisá los archivos e intentá nuevamente.');
       }
     }
     setPhotos(prev => [...prev, ...uploaded]);
@@ -648,6 +652,8 @@ export default function SolicitarServicioPage() {
                   </div>
                 </div>
 
+                {photoError && <div role="alert" style={{ color: '#ef4444', fontSize: '0.8rem', marginBottom: 8 }}>{photoError}</div>}
+
                 {/* Payment method */}
                 <div className="enviar-payment-pills">
                   {paymentMethods.map(pm => (
@@ -746,7 +752,7 @@ export default function SolicitarServicioPage() {
                     type="submit"
                     form="servicio-form"
                     className="enviar-submit-final"
-                    disabled={sending || !category || (!details.trim() && !audioBlob)}
+                    disabled={sending || photosUploading || !category || (!details.trim() && !audioBlob)}
                     style={{ flex: 1 }}
                   >
                     {sending ? (

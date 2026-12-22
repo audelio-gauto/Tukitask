@@ -5,6 +5,7 @@ import { cacheGet, cacheSet } from '@/lib/cache';
 import { emitNotification } from '@/lib/notificationEmitter';
 import { getAuthUser, unauthorized, forbidden } from '@/lib/apiAuth';
 import { allowRequest } from '@/lib/rateLimit';
+import { privateObjectPath, signServicePhotos } from '@/lib/privateStorage';
 
 // Lazy proxy — createClient is only called on first request, never at build time
 let _sb: SupabaseClient | null = null;
@@ -116,7 +117,7 @@ export async function GET(req: Request) {
         .in('status', ACTIVE_STATUSES)
         .order('scheduled_at', { ascending: true });
       if (error) return serverError(error);
-      return NextResponse.json(data ?? []);
+      return NextResponse.json(await Promise.all((data ?? []).map(job => signServicePhotos(sb, job))));
     }
 
     // ── History for tecnico ──────────────────────────────────────────────────
@@ -131,7 +132,7 @@ export async function GET(req: Request) {
         .in('status', HISTORY_STATUSES)
         .order('created_at', { ascending: false });
       if (error) return serverError(error);
-      return NextResponse.json(data ?? []);
+      return NextResponse.json(await Promise.all((data ?? []).map(job => signServicePhotos(sb, job))));
     }
 
     // ── Marketplace: pending jobs matching tecnico profile ───────────────────
@@ -194,7 +195,7 @@ export async function GET(req: Request) {
       const tecLng: number | null = locRes.data?.lng ? Number(locRes.data.lng) : null;
 
       let q = sb.from('tecnico_jobs')
-        .select('id, service_type, service_gender, address, client_email, require_verified_tecnico, created_at, scheduled_at, description, status, lat, lng, client_name, client_photo, client_rating, client_initial_price')
+        .select('id, service_type, service_gender, address, client_email, require_verified_tecnico, created_at, scheduled_at, description, status, lat, lng, client_name, client_photo, client_rating, client_initial_price, photos')
         .eq('status', 'pending')
         .limit(50);
       // Gender filter: NULL service_gender = no restriction → always include
@@ -258,8 +259,7 @@ export async function GET(req: Request) {
           .in('job_id', jobIds);
         const offerMap: Record<string, { status: string; proposed_price: number }> = {};
         (myOffers ?? []).forEach(o => { offerMap[o.job_id] = { status: o.status, proposed_price: o.proposed_price }; });
-        return NextResponse.json(
-          (jobs ?? [])
+        const visibleJobs = (jobs ?? [])
             .map(j => ({
               ...j,
               client_photo:       clientProfileMap[j.client_email]?.photo_url  ?? j.client_photo  ?? null,
@@ -267,8 +267,8 @@ export async function GET(req: Request) {
               client_is_verified: clientProfileMap[j.client_email]?.is_verified ?? false,
               my_offer: offerMap[j.id] ?? null,
             }))
-            .filter(j => j.my_offer?.status !== 'rejected')
-        );
+            .filter(j => j.my_offer?.status !== 'rejected');
+        return NextResponse.json(await Promise.all(visibleJobs.map(j => signServicePhotos(sb, j))));
       }
       return NextResponse.json(
         (jobs ?? []).map(j => ({
@@ -295,7 +295,7 @@ export async function GET(req: Request) {
       const isClient  = job.client_email?.toLowerCase()  === user.email;
       const isTecnico = job.tecnico_email?.toLowerCase() === user.email;
       if (!isClient && !isTecnico) return unauthorized();
-      return NextResponse.json({ data: [job] });
+      return NextResponse.json({ data: [await signServicePhotos(sb, job)] });
     }
 
     // ── Client: active service jobs ──────────────────────────────────────────
@@ -319,14 +319,15 @@ export async function GET(req: Request) {
             .select('email, avg_rating, total_ratings')
             .in('email', tecnicoEmails);
           const settingsMap = Object.fromEntries((settings ?? []).map((s: Record<string, unknown>) => [s.email, s]));
-          return NextResponse.json(jobs.map((j: Record<string, unknown>) => ({
+          const enriched = jobs.map((j: Record<string, unknown> & { photos?: string[] | null }) => ({
             ...j,
             tecnico_avg_rating: settingsMap[j.tecnico_email as string]?.avg_rating != null ? Number(settingsMap[j.tecnico_email as string].avg_rating) : null,
             total_services: settingsMap[j.tecnico_email as string]?.total_ratings != null ? Number(settingsMap[j.tecnico_email as string].total_ratings) : null,
-          })));
+          }));
+          return NextResponse.json(await Promise.all(enriched.map((j: { photos?: string[] | null }) => signServicePhotos(sb, j))));
         }
       }
-      return NextResponse.json(jobs);
+      return NextResponse.json(await Promise.all(jobs.map(j => signServicePhotos(sb, j))));
     }
 
     // ── Client: service history (completado / incidente / cancelled) ──────────
@@ -342,7 +343,7 @@ export async function GET(req: Request) {
         .order('created_at', { ascending: false })
         .limit(50);
       if (error) return serverError(error);
-      return NextResponse.json(data ?? []);
+      return NextResponse.json(await Promise.all((data ?? []).map(job => signServicePhotos(sb, job))));
     }
 
     // ── Offer history (own offers only) ──────────────────────────────────────
@@ -405,8 +406,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json({ error: 'Invalid query params' }, { status: 400 });
   } catch (err) {
-    console.error('GET /api/tecnico/jobs error', err);
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return serverError(err, 'GET /api/tecnico/jobs');
   }
 }
 
@@ -434,6 +434,21 @@ export async function POST(req: Request) {
       if (!service_type) {
         return NextResponse.json({ error: 'Missing service_type' }, { status: 400 });
       }
+      let photos: string[] | null = null;
+      if (body.photos != null) {
+        if (!Array.isArray(body.photos) || body.photos.some((photo: unknown) => typeof photo !== 'string')) {
+          return NextResponse.json({ error: 'Fotos inválidas' }, { status: 400 });
+        }
+        try {
+          photos = body.photos.map((photo: string) => {
+            const path = privateObjectPath('service-photos', photo);
+            if (!path.startsWith(`service/${user.id}/`)) throw new Error('Photo does not belong to user');
+            return sb.storage.from('service-photos').getPublicUrl(path).data.publicUrl;
+          });
+        } catch {
+          return NextResponse.json({ error: 'Fotos inválidas o no autorizadas' }, { status: 400 });
+        }
+      }
       const { data, error } = await sb
         .from('tecnico_jobs')
         .insert({
@@ -452,7 +467,7 @@ export async function POST(req: Request) {
           payment_method:           payment_method || 'efectivo',
           scheduled_at:             scheduled_at || null,
           require_verified_tecnico: require_verified_tecnico === true,
-          photos:                   body.photos || null,
+          photos,
           audio_url:                body.audio_url || null,
           promo_code:               promo_code || null,
           promo_discount:           promo_discount ? Number(promo_discount) : 0,

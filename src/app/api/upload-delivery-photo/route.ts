@@ -3,6 +3,7 @@ import { serverError } from '@/lib/apiError';
 import { sbAdmin, getAuthUser, unauthorized, forbidden } from '@/lib/apiAuth';
 import { ALLOWED_IMAGE_TYPES, MAX_FILE_SIZE_PHOTO, validateImageMagicBytes } from '@/lib/constants';
 import { allowRequest } from '@/lib/rateLimit';
+import { signedPrivateUrl } from '@/lib/privateStorage';
 
 /**
  * POST /api/upload-delivery-photo
@@ -61,11 +62,13 @@ export async function POST(req: Request) {
 
     const { data: urlData } = db.storage.from('delivery-proofs').getPublicUrl(fileName);
     const photoUrl = urlData.publicUrl;
+    const signedUrl = await signedPrivateUrl(db, 'delivery-proofs', photoUrl);
 
     // Save URL to order record
-    await db.from('orders').update({ delivery_photo_url: photoUrl }).eq('id', order_id);
+    const { error: updateError } = await db.from('orders').update({ delivery_photo_url: photoUrl }).eq('id', order_id);
+    if (updateError) return serverError(updateError);
 
-    return NextResponse.json({ url: photoUrl });
+    return NextResponse.json({ url: signedUrl });
   } catch (e) {
     return NextResponse.json({ error: 'Error interno del servidor' }, { status: 500 });
   }

@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { sbAdmin, getAuthUser, unauthorized } from '@/lib/apiAuth';
+import { serverError } from '@/lib/apiError';
+import { signOrderProofs } from '@/lib/privateStorage';
 
 // GET /api/tienda/market-orders — vendor or buyer lists their own orders
 // ?role=vendor (default) — filter by vendor_email
@@ -38,5 +40,9 @@ export async function GET(req: Request) {
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  return NextResponse.json({ orders: data ?? [] });
+  try {
+    return NextResponse.json({ orders: await Promise.all((data ?? []).map((order: { payment_proof_url?: string | null }) => signOrderProofs(db, order))) });
+  } catch (error) {
+    return serverError(error, 'market-orders proof');
+  }
 }

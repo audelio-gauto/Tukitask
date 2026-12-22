@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { sbAdmin, getAuthAdmin, unauthorized } from '@/lib/apiAuth';
+import { serverError } from '@/lib/apiError';
+import { signOrderProofs } from '@/lib/privateStorage';
 
 // GET — unified paginated orders + tecnico_jobs + market_orders for admin
 // ?type=all|orders|tecnico|venta
@@ -78,12 +80,16 @@ export async function GET(req: Request) {
     totalOrders = count ?? 0;
 
     // Enrich with driver active status
-    const enriched = (data || []).map((o: Record<string, unknown>) => ({
+    const enriched = (data || []).map((o: Record<string, unknown> & { payment_proof_url?: string | null; delivery_photo_url?: string | null }) => ({
       ...o,
       _type: 'order',
       _driver_active: o.accepted_by ? activeDriverEmails.has(String(o.accepted_by)) : false,
     }));
-    results.push(...enriched);
+    try {
+      results.push(...await Promise.all(enriched.map((o: { payment_proof_url?: string | null; delivery_photo_url?: string | null }) => signOrderProofs(db, o))));
+    } catch (error) {
+      return serverError(error, 'admin orders proof');
+    }
   }
 
   /* ── TECNICO JOBS ─────────────────────────────────────────────── */

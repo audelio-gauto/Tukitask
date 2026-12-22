@@ -3,6 +3,7 @@ import { serverError } from '@/lib/apiError';
 import { sbAdmin, getAuthUser, unauthorized } from '@/lib/apiAuth';
 import { ALLOWED_IMAGE_TYPES, validateImageMagicBytes } from '@/lib/constants';
 import { allowRequest } from '@/lib/rateLimit';
+import { signedPrivateUrl } from '@/lib/privateStorage';
 
 export async function POST(req: Request) {
   const user = await getAuthUser(req);
@@ -32,7 +33,7 @@ export async function POST(req: Request) {
     }
 
     const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
-    const fileName = `service/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
+    const fileName = `service/${user.id}/${crypto.randomUUID()}.${ext}`;
 
     const sb = sbAdmin();
 
@@ -45,8 +46,10 @@ export async function POST(req: Request) {
     }
 
     const { data: urlData } = sb.storage.from('service-photos').getPublicUrl(fileName);
-    return NextResponse.json({ url: urlData.publicUrl });
-  } catch {
+    const url = await signedPrivateUrl(sb, 'service-photos', urlData.publicUrl);
+    return NextResponse.json({ url });
+  } catch (error) {
+    console.error('[upload-service-photo]', error);
     return NextResponse.json({ error: 'Error interno del servidor' }, { status: 500 });
   }
 }

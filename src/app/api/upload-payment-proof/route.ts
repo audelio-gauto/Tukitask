@@ -3,6 +3,7 @@ import { serverError } from '@/lib/apiError';
 import { sbAdmin, getAuthUser, unauthorized, forbidden } from '@/lib/apiAuth';
 import { ALLOWED_IMAGE_TYPES, MAX_FILE_SIZE_PHOTO, validateImageMagicBytes } from '@/lib/constants';
 import { allowRequest } from '@/lib/rateLimit';
+import { signedPrivateUrl } from '@/lib/privateStorage';
 
 /**
  * POST /api/upload-payment-proof
@@ -69,6 +70,7 @@ export async function POST(req: Request) {
 
     const { data: urlData } = db.storage.from('delivery-proofs').getPublicUrl(fileName);
     const proofUrl = urlData.publicUrl;
+    const signedUrl = await signedPrivateUrl(db, 'delivery-proofs', proofUrl);
 
     // Save proof URL to order — requires migration 066 (payment_proof_url column)
     const { error: updateError } = await db.from('orders').update({ payment_proof_url: proofUrl }).eq('id', order_id);
@@ -90,7 +92,7 @@ export async function POST(req: Request) {
       );
     }
 
-    return NextResponse.json({ url: proofUrl });
+    return NextResponse.json({ url: signedUrl });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[upload-payment-proof]', msg);

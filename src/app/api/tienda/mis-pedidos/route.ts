@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { sbAdmin, getAuthUser, unauthorized, forbidden } from '@/lib/apiAuth';
+import { serverError } from '@/lib/apiError';
+import { signOrderProofs } from '@/lib/privateStorage';
 
 export async function GET(req: Request) {
   const user = await getAuthUser(req);
@@ -24,7 +26,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  const orders = (data ?? []) as Array<Record<string, unknown> & { vendor_id?: string | null }>;
+  const orders = (data ?? []) as Array<Record<string, unknown> & { vendor_id?: string | null; payment_proof_url?: string | null }>;
 
   // Best-effort store branding lookup (name + logo) — never fails the main response.
   const vendorIds = Array.from(new Set(orders.map((o) => o.vendor_id).filter((v): v is string => Boolean(v))));
@@ -50,5 +52,9 @@ export async function GET(req: Request) {
     store_logo: (o.vendor_id && storeInfo.get(o.vendor_id)?.logo) || null,
   }));
 
-  return NextResponse.json(enriched);
+  try {
+    return NextResponse.json(await Promise.all(enriched.map(order => signOrderProofs(db, order))));
+  } catch (error) {
+    return serverError(error, 'market-orders proof');
+  }
 }

@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { getAuthUser, sbAdmin, unauthorized } from '@/lib/apiAuth';
 import { ALLOWED_IMAGE_TYPES, MAX_FILE_SIZE_PHOTO, validateImageMagicBytes } from '@/lib/constants';
 import { allowRequest } from '@/lib/rateLimit';
+import { serverError } from '@/lib/apiError';
+import { signedPrivateUrl } from '@/lib/privateStorage';
 
 type PendingOrder = {
   id: string;
@@ -78,6 +80,14 @@ export async function POST(req: Request) {
   }
 
   const { data: urlData } = db.storage.from('delivery-proofs').getPublicUrl(fileName);
+  let signedUrl: string;
+  try {
+    signedUrl = await signedPrivateUrl(db, 'delivery-proofs', urlData.publicUrl);
+  } catch (error) {
+    const { error: removeError } = await db.storage.from('delivery-proofs').remove([fileName]);
+    if (removeError) console.error('[market-orders/payment-proof] cleanup error:', removeError);
+    return serverError(error, 'market-orders proof');
+  }
   const { data: updatedOrders, error: updateError } = await db
     .from('market_orders')
     .update({ payment_proof_url: urlData.publicUrl, updated_at: new Date().toISOString() })
@@ -134,5 +144,5 @@ export async function POST(req: Request) {
     if (result.error) console.error('[market-orders/payment-proof] notification error:', result.error.message);
   });
 
-  return NextResponse.json({ success: true, orderIds, payment_proof_url: urlData.publicUrl });
+  return NextResponse.json({ success: true, orderIds, payment_proof_url: signedUrl });
 }

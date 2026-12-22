@@ -6,6 +6,7 @@ import { emitNotification, emitNotificationBulk } from '@/lib/notificationEmitte
 import { allowRequest } from '@/lib/rateLimit';
 import { FINISH_TOLERANCE_M, FINISH_REQUEST_TIMEOUT_MS, roadKm } from '@/lib/tripFinish';
 import { buildDocumentSummary, type DocumentLike } from '@/lib/documentPolicy';
+import { signOrderProofs } from '@/lib/privateStorage';
 
 // Saldo mínimo para poder ver pedidos disponibles.
 // 0 = solo bloquear si saldo negativo. Sube este valor para exigir depósito previo.
@@ -57,7 +58,11 @@ export async function GET(req: Request) {
     if (!driver_name && order.accepted_by) {
       driver_name = order.accepted_by.split('@')[0];
     }
-    return NextResponse.json({ ...order, driver_name, driver_photo, driver_avg_rating });
+    try {
+      return NextResponse.json(await signOrderProofs(db, { ...order, driver_name, driver_photo, driver_avg_rating }));
+    } catch (error) {
+      return serverError(error, 'orders proof');
+    }
   }
 
   let query = db
@@ -248,7 +253,7 @@ export async function GET(req: Request) {
         driverMap[p.email] = { name, photo: p.profile_photo ?? null, avg_rating: p.avg_rating != null ? Number(p.avg_rating) : null, total_ratings: p.total_ratings != null ? Number(p.total_ratings) : null };
       });
     }
-    const enriched = (data as Record<string, unknown>[]).map(o => ({
+    const enriched = (data as Array<Record<string, unknown> & { payment_proof_url?: string | null; delivery_photo_url?: string | null }>).map(o => ({
       ...o,
       driver_email: o.accepted_by ?? null,
       driver_name: (o.accepted_by && driverMap[o.accepted_by as string]?.name) ? driverMap[o.accepted_by as string].name : (o.driver_name ?? null),
@@ -256,12 +261,21 @@ export async function GET(req: Request) {
       driver_avg_rating: (o.accepted_by && driverMap[o.accepted_by as string]?.avg_rating != null) ? driverMap[o.accepted_by as string].avg_rating : null,
       driver_total_ratings: (o.accepted_by && driverMap[o.accepted_by as string]?.total_ratings != null) ? driverMap[o.accepted_by as string].total_ratings : null,
     }));
-    return NextResponse.json(enriched);
+    try {
+      return NextResponse.json(await Promise.all(enriched.map(o => signOrderProofs(db, o))));
+    } catch (error) {
+      return serverError(error, 'orders proof');
+    }
   }
 
   // Mandaditos retirados: los que quedaron en curso no se muestran al driver
   if (driverEmail && Array.isArray(data)) {
-    return NextResponse.json((data as Record<string, unknown>[]).filter(o => o.order_type !== 'mandadito'));
+    try {
+      const active = (data as Array<Record<string, unknown> & { payment_proof_url?: string | null; delivery_photo_url?: string | null }>).filter(o => o.order_type !== 'mandadito');
+      return NextResponse.json(await Promise.all(active.map(o => signOrderProofs(db, o))));
+    } catch (error) {
+      return serverError(error, 'orders proof');
+    }
   }
   return NextResponse.json(data);
 }

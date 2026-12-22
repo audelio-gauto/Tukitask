@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { sbAdmin, getAuthUser, unauthorized } from '@/lib/apiAuth';
+import { serverError } from '@/lib/apiError';
+import { signOrderProofs } from '@/lib/privateStorage';
 
 // GET /api/tienda/mis-pedidos/[id]
 // Authenticated — returns full detail of ONE market order, only if it belongs
@@ -42,5 +44,9 @@ export async function GET(
     } catch { /* ignore — fall back to vendor_email on the client */ }
   }
 
-  return NextResponse.json({ ...order, store_name: storeName, store_logo: storeLogo });
+  try {
+    return NextResponse.json(await signOrderProofs(db, { ...order, store_name: storeName, store_logo: storeLogo }));
+  } catch (error) {
+    return serverError(error, 'market-order proof');
+  }
 }
