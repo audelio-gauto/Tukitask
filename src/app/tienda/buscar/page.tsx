@@ -1,10 +1,11 @@
 'use client';
 import { useState, useEffect, Suspense } from 'react';
-import { useSearchParams, useRouter } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { gs } from '../data';
 import { useCart } from '../cart-context';
-import type { DbProduct } from '@/types/market';
+import { useCatalog } from '../useCatalog';
+import { CatalogFilterBar, CatalogFilterSidebar, CatalogPagination } from '../CatalogFilters';
 
 /* ── Loader ──────────────────────────────────────────────── */
 function Spinner() {
@@ -17,48 +18,18 @@ function Spinner() {
 
 /* ── Inner component (uses useSearchParams) ────────────────── */
 function BuscarInner() {
-  const searchParams  = useSearchParams();
   const router        = useRouter();
-  const q             = (searchParams.get('q') ?? '').trim();
+  const catalog       = useCatalog();
+  const { q, filters, products: dbProducts, total, loading } = catalog;
   const { addItem }   = useCart();
-  const [cat, setCat] = useState('Todos');
   const [added, setAdded] = useState<Record<string, boolean>>({});
-
-  const [dbProducts, setDbProducts] = useState<DbProduct[]>([]);
-  const [loading, setLoading] = useState(false);
 
   /* Redirect if no query */
   useEffect(() => {
     if (!q) router.replace('/tienda');
   }, [q, router]);
 
-  /* Fetch real products via API route (injection-safe, server-side) */
-  useEffect(() => {
-    if (!q) return;
-    const controller = new AbortController();
-    const run = async () => {
-      setLoading(true);
-      try {
-        const res = await fetch(
-          `/api/tienda/products?q=${encodeURIComponent(q)}&limit=60`,
-          { signal: controller.signal },
-        );
-        const { products } = await res.json();
-        setDbProducts(products ?? []);
-      } catch {
-        // aborted or network error
-      } finally {
-        setLoading(false);
-      }
-    };
-    run();
-    return () => controller.abort();
-  }, [q]);
-
-  /* Derive unique vendor store cards from product results (hidden — kept for future use) */
-  const filteredProducts = dbProducts.filter(p =>
-    cat === 'Todos' || p.category === cat
-  );
+  const filteredProducts = dbProducts;
 
   const handleAdd = (productId: string) => {
     const p = dbProducts.find(x => x.id === productId);
@@ -69,10 +40,9 @@ function BuscarInner() {
   };
 
   /* Available categories from results */
-  const availableCats = ['Todos', ...Array.from(new Set(dbProducts.map(p => p.category).filter(Boolean)))];
+  const availableCats = Array.from(new Set(['Todos', ...catalog.categories, ...dbProducts.map(p => p.category).filter(Boolean), filters.category]));
 
   if (!q) return null;
-  if (loading) return <Spinner />;
 
   return (
     <div className="tnd-buscar-page">
@@ -87,20 +57,23 @@ function BuscarInner() {
       {/* ── Result header ──────────────────────────────────── */}
       <div className="tnd-buscar-header">
         <h1 className="tnd-buscar-title">
-          <strong className="tnd-buscar-count">{filteredProducts.length}</strong>
-          &nbsp;resultado{filteredProducts.length !== 1 ? 's' : ''} para&nbsp;
+          {loading ? 'Buscando productos para ' : catalog.error ? 'Búsqueda de ' : <><strong className="tnd-buscar-count">{total}</strong>&nbsp;resultado{total !== 1 ? 's' : ''} para&nbsp;</>}
           <em className="tnd-buscar-query">&ldquo;{q}&rdquo;</em>
         </h1>
       </div>
 
+      <CatalogFilterBar filters={filters} categories={availableCats} onApply={catalog.applyFilters} />
+      <div className="tnd-catalog-layout">
+      <CatalogFilterSidebar filters={filters} categories={availableCats} onApply={catalog.applyFilters} />
+      <div className="tnd-catalog-results">
       {/* ── Category chips ─────────────────────────────────── */}
       {availableCats.length > 1 && (
         <div className="tnd-buscar-cats" role="group" aria-label="Filtrar por categoría">
           {availableCats.map(c => (
             <button
               key={c}
-              className={`tnd-buscar-cat${cat === c ? ' tnd-buscar-cat--active' : ''}`}
-              onClick={() => setCat(c)}
+              className={`tnd-buscar-cat${filters.category === c ? ' tnd-buscar-cat--active' : ''}`}
+              onClick={() => catalog.applyFilters({ ...filters, category: c })}
             >
               {c}
             </button>
@@ -111,7 +84,12 @@ function BuscarInner() {
       {/* ── Tiendas encontradas — oculto por decisión de producto ── */}
 
       {/* ── Products grid ──────────────────────────────────── */}
-      {filteredProducts.length > 0 ? (
+      {loading ? <Spinner /> : catalog.error ? (
+        <div className="tnd-buscar-empty" role="alert">
+          <h2 className="tnd-buscar-empty-title">No se pudieron cargar los productos</h2>
+          <button type="button" className="tnd-filter-clear" onClick={catalog.retry}>Reintentar</button>
+        </div>
+      ) : filteredProducts.length > 0 ? (
         <section className="tnd-buscar-section">
           <h2 className="tnd-buscar-section-title">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -174,13 +152,16 @@ function BuscarInner() {
           <div className="tnd-buscar-empty-icon">🔍</div>
           <h2 className="tnd-buscar-empty-title">Sin resultados para &ldquo;{q}&rdquo;</h2>
           <p className="tnd-buscar-empty-sub">
-            Revisá la ortografía o intentá con términos más generales.
+            Probá cambiar los filtros o intentá con términos más generales.
           </p>
           <Link href="/tienda" className="tnd-buscar-back-btn">
             ← Ver todo el catálogo
           </Link>
         </div>
       )}
+      {!loading && !catalog.error && <CatalogPagination page={catalog.page} total={total} onPage={catalog.setPage} />}
+      </div>
+      </div>
     </div>
   );
 }

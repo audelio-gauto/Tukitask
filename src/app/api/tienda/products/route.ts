@@ -6,6 +6,8 @@ import { sbAdmin } from '@/lib/apiAuth';
 // ?vendor_id= filter by vendor UUID
 // ?category=  filter by category
 // ?limit=     max results (default 60, max 100)
+// ?min_price= & ?max_price= non-negative price bounds in Gs
+// ?in_stock=1 & ?sort=recent|price_asc|price_desc
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
 
@@ -14,6 +16,24 @@ export async function GET(req: Request) {
   const q        = rawQ.replace(/[%_\\,.()]/g, '\\$&');
   const vendorId = searchParams.get('vendor_id') ?? '';
   const category = searchParams.get('category') ?? '';
+  const sort = searchParams.get('sort') ?? 'recent';
+  const stock = searchParams.get('in_stock');
+  const parsePrice = (key: string) => {
+    const raw = searchParams.get(key);
+    if (raw === null) return null;
+    if (!/^\d{1,12}(?:\.\d{1,2})?$/.test(raw)) return NaN;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : NaN;
+  };
+  const minPrice = parsePrice('min_price');
+  const maxPrice = parsePrice('max_price');
+  if (!['recent', 'price_asc', 'price_desc'].includes(sort)
+    || (stock !== null && stock !== '1')
+    || (minPrice !== null && !Number.isFinite(minPrice))
+    || (maxPrice !== null && !Number.isFinite(maxPrice))
+    || (minPrice !== null && maxPrice !== null && minPrice > maxPrice)) {
+    return NextResponse.json({ error: 'Filtros inválidos' }, { status: 400 });
+  }
   const requestedLimit = Number(searchParams.get('limit') || '60');
   const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(100, Math.trunc(requestedLimit))) : 60;
   const requestedPage = Number(searchParams.get('page') || '1');
@@ -36,9 +56,7 @@ export async function GET(req: Request) {
   let query = db
     .from('products')
     .select('id, vendor_id, vendor_email, name, category, price, floor_price, stock, image, short_description, negotiable', { count: 'exact' })
-    .eq('status', 'published')
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false });
+    .eq('status', 'published');
 
   if (q) {
     const searchFilters = [
@@ -51,6 +69,13 @@ export async function GET(req: Request) {
   }
   if (vendorId)                   query = query.eq('vendor_id', vendorId);
   if (category && category !== 'Todos') query = query.eq('category', category);
+  if (minPrice !== null) query = query.gte('price', minPrice);
+  if (maxPrice !== null) query = query.lte('price', maxPrice);
+  if (stock === '1') query = query.gt('stock', 0);
+  query = sort === 'recent'
+    ? query.order('created_at', { ascending: false })
+    : query.order('price', { ascending: sort === 'price_asc' });
+  query = query.order('id', { ascending: false });
 
   const [{ data, count, error }, taxonomyResult] = await Promise.all([
     query.range(from, from + limit - 1),

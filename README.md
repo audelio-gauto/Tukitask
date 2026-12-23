@@ -131,6 +131,16 @@ permanece abierta más de una hora, actualizarla para renovar sus enlaces.
 
 La revisión de privacidad del GPS sigue pendiente antes del lanzamiento.
 
+## Filtros de TukiMarket
+
+El catálogo y la búsqueda permiten combinar categoría, rango de precio en
+guaraníes y disponibilidad, y ordenar por fecha o precio. Los filtros y el
+orden se aplican antes de paginar; la búsqueda se conserva al volver desde un
+producto. Los filtros de precio usan el precio publicado, no la oferta
+negociada ni el costo de envío. En móvil y tablet se abren desde «Filtrar»;
+en escritorio aparecen en una columna lateral. Los resultados y el contador
+se consultan de nuevo al cambiar los filtros.
+
 ## Aplicación Android y retirada de la PWA
 
 La APK usa la aplicación web en vivo configurada en `capacitor.config.ts`.

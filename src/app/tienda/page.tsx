@@ -1,6 +1,5 @@
 'use client';
 import { useState, useEffect, useRef, Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useCart } from './cart-context';
@@ -8,21 +7,16 @@ import { authFetch } from '@/lib/authFetch';
 import { gs } from './data';
 import { supabase } from '@/lib/supabaseClient';
 import type { DbProduct } from '@/types/market';
-
-const PRODUCT_PAGE_SIZE = 24;
+import { useCatalog } from './useCatalog';
+import { CatalogFilterBar, CatalogFilterSidebar, CatalogPagination } from './CatalogFilters';
 
 /* ── Component ─────────────────────────────────────────────── */
 function TiendaPageInner() {
-  const searchParams  = useSearchParams();
-  const urlQ          = searchParams.get('q') ?? '';
+  const catalog = useCatalog();
+  const { q: search, filters, page, products: dbProducts, categories: availableCategories, total: totalProducts, loading: productsLoading } = catalog;
   const { addItem }   = useCart();
   const [added, setAdded] = useState<Record<string, boolean>>({});
 
-  const [search, setSearch]           = useState(urlQ);
-  const [activeCategory, setCategory] = useState('Todos');
-  const [page, setPage] = useState(1);
-  const [totalProducts, setTotalProducts] = useState(0);
-  const [availableCategories, setAvailableCategories] = useState<string[]>([]);
   const storesRef    = useRef<HTMLDivElement>(null);
   const featuredRef  = useRef<HTMLDivElement>(null);
   const offersRef    = useRef<HTMLDivElement>(null);
@@ -60,9 +54,7 @@ function TiendaPageInner() {
   // vendor_id → display name (storeName or email prefix)
   const [vendorNames, setVendorNames] = useState<Record<string, string>>({});
 
-  const [dbProducts, setDbProducts] = useState<DbProduct[]>([]);
   const [featuredDbProducts, setFeaturedDbProducts] = useState<DbProduct[]>([]);
-  const [productsLoading, setProductsLoading] = useState(true);
   const [vendorsLoading, setVendorsLoading] = useState(true);
   const [vendorsLoadError, setVendorsLoadError] = useState(false);
   const [vendorLoadAttempt, setVendorLoadAttempt] = useState(0);
@@ -112,42 +104,6 @@ function TiendaPageInner() {
       setChatSending(false);
     }
   }
-
-  /* Fetch the current catalog page with server-side filters. */
-  useEffect(() => {
-    const controller = new AbortController();
-    const params = new URLSearchParams({
-      limit: String(PRODUCT_PAGE_SIZE),
-      page: String(page),
-      include_categories: '1',
-    });
-    if (search.trim()) params.set('q', search.trim());
-    if (activeCategory !== 'Todos') params.set('category', activeCategory);
-
-    setProductsLoading(true);
-    fetch(`/api/tienda/products?${params}`, { signal: controller.signal })
-      .then(async response => {
-        if (!response.ok) throw new Error('No se pudieron cargar los productos');
-        return response.json();
-      })
-      .then(data => {
-        if (controller.signal.aborted) return;
-        setDbProducts(data.products ?? []);
-        setTotalProducts(data.pagination?.total ?? 0);
-        setAvailableCategories(data.categories ?? []);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setDbProducts([]);
-          setTotalProducts(0);
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setProductsLoading(false);
-      });
-
-    return () => controller.abort();
-  }, [search, activeCategory, page]);
 
   useEffect(() => {
     fetch('/api/tienda/products?limit=12')
@@ -327,12 +283,6 @@ function TiendaPageInner() {
     };
   }, [vendorLoadAttempt]);
 
-  /* sync URL → local state */
-  useEffect(() => {
-    setSearch(urlQ);
-    setPage(1);
-  }, [urlQ]);
-
   /* auto-scroll carousels */
   useEffect(() => {
     const advance = (el: HTMLDivElement | null) => {
@@ -407,7 +357,6 @@ function TiendaPageInner() {
   };
 
   const filtered = allProducts;
-  const totalPages = Math.max(1, Math.ceil(totalProducts / PRODUCT_PAGE_SIZE));
 
   return (
     <div className="tnd-page tnd-main-page">
@@ -538,7 +487,10 @@ function TiendaPageInner() {
             ))}
           </div>          <button className="tnd-carousel-btn tnd-carousel-next" onClick={() => storesRef.current?.scrollBy({ left: 240, behavior: 'smooth' })} aria-label="Siguiente">&#8250;</button>        </div>
       </div>
-
+      <CatalogFilterBar filters={filters} categories={allCategories} onApply={catalog.applyFilters} />
+      <div className="tnd-catalog-layout">
+      <CatalogFilterSidebar filters={filters} categories={allCategories} onApply={catalog.applyFilters} />
+      <div className="tnd-catalog-results">
       {/* ── Productos más vendidos (carousel) ── */}
       <div>
         <div className="tnd-section-head">
@@ -592,7 +544,7 @@ function TiendaPageInner() {
         <div className="tnd-section-head">
           <h2 className="tnd-section-title">Explorar todos los productos</h2>
           <span style={{ fontSize: '0.8rem', color: 'var(--tnd-text-muted)' }}>
-            {totalProducts} resultado{totalProducts !== 1 ? 's' : ''}
+            {productsLoading ? 'Buscando...' : catalog.error ? '' : `${totalProducts} resultado${totalProducts !== 1 ? 's' : ''}`}
           </span>
         </div>
 
@@ -601,8 +553,8 @@ function TiendaPageInner() {
           {allCategories.map(c => (
             <button
               key={c}
-              className={`tnd-cat${activeCategory === c ? ' active' : ''}`}
-              onClick={() => { setCategory(c); setPage(1); }}
+              className={`tnd-cat${filters.category === c ? ' active' : ''}`}
+              onClick={() => catalog.applyFilters({ ...filters, category: c })}
             >
               {c}
             </button>
@@ -616,7 +568,7 @@ function TiendaPageInner() {
               Buscando: <strong style={{ color: 'var(--tnd-text-primary)' }}>&quot;{search}&quot;</strong>
             </span>
             <button
-              onClick={() => { setSearch(''); }}
+              onClick={catalog.clearSearch}
               style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--tnd-accent)', fontSize: '0.78rem', fontWeight: 700 }}
             >
               ✕ Limpiar
@@ -629,6 +581,11 @@ function TiendaPageInner() {
             <div className="tnd-empty-icon">⏳</div>
             <div className="tnd-empty-title">Cargando productos</div>
             <div className="tnd-empty-sub">Un momento por favor...</div>
+          </div>
+        ) : catalog.error ? (
+          <div className="tnd-empty" role="alert">
+            <div className="tnd-empty-title">No se pudieron cargar los productos</div>
+            <button type="button" className="tnd-filter-clear" onClick={catalog.retry}>Reintentar</button>
           </div>
         ) : filtered.length === 0 ? (
           <div className="tnd-empty">
@@ -689,27 +646,9 @@ function TiendaPageInner() {
             ))}
           </div>
         )}
-        {!productsLoading && totalPages > 1 && (
-          <nav aria-label="Paginación de productos" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 14, marginTop: 24 }}>
-            <button
-              type="button"
-              onClick={() => setPage(current => Math.max(1, current - 1))}
-              disabled={page <= 1}
-              style={{ padding: '9px 14px', border: '1px solid var(--tnd-border)', borderRadius: 8, background: 'var(--tnd-surface)', color: 'var(--tnd-text-primary)', cursor: page <= 1 ? 'not-allowed' : 'pointer', opacity: page <= 1 ? 0.5 : 1 }}
-            >
-              Anterior
-            </button>
-            <span style={{ color: 'var(--tnd-text-muted)', fontSize: '0.85rem' }}>Página {page} de {totalPages}</span>
-            <button
-              type="button"
-              onClick={() => setPage(current => Math.min(totalPages, current + 1))}
-              disabled={page >= totalPages}
-              style={{ padding: '9px 14px', border: '1px solid var(--tnd-border)', borderRadius: 8, background: 'var(--tnd-surface)', color: 'var(--tnd-text-primary)', cursor: page >= totalPages ? 'not-allowed' : 'pointer', opacity: page >= totalPages ? 0.5 : 1 }}
-            >
-              Siguiente
-            </button>
-          </nav>
-        )}
+        {!productsLoading && !catalog.error && <CatalogPagination page={page} total={totalProducts} onPage={catalog.setPage} />}
+        </div>
+        </div>
       </div>
 
       {chatOffer && (
