@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabaseClient';
 import { authFetch } from '@/lib/authFetch';
 import { useCart } from '../../cart-context';
 import { DEFAULT_DELIVERY_CITIES, gs, normalizeCityName, type DeliveryCityConfig } from '../../data';
+import ProductGallery from './ProductGallery';
 
 /* ── Deal strength meter (floor price never revealed to user) ── */
 function getDealStrength(offer: number, price: number, floor: number) {
@@ -157,7 +158,6 @@ export default function ProductDetailPage() {
 
   const [p,           setP]           = useState<Product | null | undefined>(undefined); // undefined=loading
   const [relatedProducts, setRelatedProducts] = useState<RelatedProduct[]>([]);
-  const [galleryIdx,  setGalleryIdx]  = useState(0);
   const [mode,        setMode]        = useState<Mode>('idle');
   const [quantity,    setQuantity]    = useState(1);
   const [offerAmount, setOfferAmount] = useState('');
@@ -231,16 +231,13 @@ export default function ProductDetailPage() {
 
         if (error) {
           setP(null);
-          setGalleryIdx(0);
           return;
         }
 
         setP(data ?? null);
-        setGalleryIdx(0);
       } catch {
         if (isActive) {
           setP(null);
-          setGalleryIdx(0);
         }
       }
     };
@@ -693,64 +690,7 @@ export default function ProductDetailPage() {
       <div className="tnd-pdp2-grid">
 
         {/* ── COL A: Galería ── */}
-        <div className="tnd-pdp2-gallery-col">
-          <div className="tnd-pdp2-gallery">
-            {/* Imagen principal */}
-            <div className="tnd-pdp2-gallery-main">
-              {allImages.length > 0
-                ? (
-                  <div style={{ position: 'relative', width: '100%', height: '100%' }}>
-                    <Image
-                      src={allImages[galleryIdx] ?? allImages[0]}
-                      alt={p.name}
-                      fill
-                      style={{ objectFit: 'contain' }}
-                      unoptimized
-                      priority
-                    />
-                  </div>
-                )
-                : <span style={{ fontSize: '6rem' }}>📦</span>
-              }
-              {isNegotiable && (
-                <span className="tnd-pdp2-bot-badge">🤖 Negociable con IA</span>
-              )}
-              {allImages.length > 1 && (
-                <>
-                  <button className="tnd-pdp2-arrow tnd-pdp2-arrow-l"
-                    onClick={() => setGalleryIdx(i => (i - 1 + allImages.length) % allImages.length)}
-                    aria-label="Anterior">‹</button>
-                  <button className="tnd-pdp2-arrow tnd-pdp2-arrow-r"
-                    onClick={() => setGalleryIdx(i => (i + 1) % allImages.length)}
-                    aria-label="Siguiente">›</button>
-                </>
-              )}
-              {allImages.length > 1 && (
-                <div className="tnd-pdp2-dots">
-                  {allImages.map((_, i) => (
-                    <button key={i} onClick={() => setGalleryIdx(i)}
-                      className={`tnd-pdp2-dot${galleryIdx === i ? ' active' : ''}`}
-                      aria-label={`Imagen ${i + 1}`} />
-                  ))}
-                </div>
-              )}
-            </div>
-            {/* Miniaturas */}
-              {allImages.length > 1 && (
-                <div className="tnd-pdp2-thumbs">
-                  {allImages.map((url, idx) => (
-                    <button key={url + idx}
-                      className={`tnd-pdp2-thumb${galleryIdx === idx ? ' active' : ''}`}
-                      onClick={() => setGalleryIdx(idx)}>
-                      <div style={{ position: 'relative', width: '100%', height: '100%' }}>
-                        <Image src={url} alt={`Vista ${idx + 1}`} fill style={{ objectFit: 'cover' }} unoptimized />
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-          </div>
-        </div>
+        <ProductGallery key={p.id} images={allImages} productName={p.name} negotiable={isNegotiable} />
         {/* ── COL A row 2: Tabs (desktop: bajo galería / móvil: tras compartir) ── */}
           <div className="tnd-pdp2-tabs-section">
             <div className="tnd-pdp2-tabs" role="tablist">
