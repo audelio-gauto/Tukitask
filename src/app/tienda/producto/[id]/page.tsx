@@ -48,6 +48,13 @@ function formatOfferGs(value: number) {
   return new Intl.NumberFormat('es-PY').format(value);
 }
 
+function getDescriptionItems(description: string | null): string[] {
+  const text = description?.trim() ?? '';
+  if (!text.startsWith('•')) return [];
+  const items = text.split('•').map(item => item.trim()).filter(Boolean);
+  return items.length > 1 ? items : [];
+}
+
 type Product = {
   id: string;
   vendor_id: string;
@@ -121,6 +128,14 @@ type Review = {
   created_at: string;
 };
 
+async function fetchProductReviews(productId: string): Promise<Review[]> {
+  const response = await fetch(`/api/tienda/reviews?product_id=${productId}`);
+  if (!response.ok) throw new Error('No se pudieron cargar las reseñas');
+  const data: { reviews?: Review[] } = await response.json();
+  if (!Array.isArray(data.reviews)) throw new Error('Respuesta de reseñas inválida');
+  return data.reviews;
+}
+
 function normalizeDeliveryCityEntry(raw: unknown): DeliveryCityConfig | null {
   if (!raw || typeof raw !== 'object') {
     if (typeof raw === 'string' && raw.trim()) {
@@ -174,7 +189,8 @@ export default function ProductDetailPage() {
 
   // ── Reviews state ──────────────────────────────────────────
   const [reviews,          setReviews]          = useState<Review[]>([]);
-  const [reviewsLoading,   setReviewsLoading]   = useState(false);
+  const [reviewsLoading,   setReviewsLoading]   = useState(true);
+  const [reviewsLoadError, setReviewsLoadError] = useState(false);
   const [userEmail,        setUserEmail]        = useState<string | null>(null);
   const [vendorStoreName,  setVendorStoreName]  = useState<string | null>(null);
   const [vendorLogo,       setVendorLogo]       = useState<string | null>(null);
@@ -285,12 +301,15 @@ export default function ProductDetailPage() {
   // Load reviews on product mount — used for avg rating widget + tab count + tab panel
   useEffect(() => {
     if (!p?.id) return;
+    let active = true;
     setReviewsLoading(true);
-    fetch(`/api/tienda/reviews?product_id=${p.id}`)
-      .then(r => r.json())
-      .then(({ reviews: data }: { reviews?: Review[] }) => setReviews(data ?? []))
-      .catch(() => {})
-      .finally(() => setReviewsLoading(false));
+    setReviewsLoadError(false);
+    setReviews([]);
+    fetchProductReviews(p.id)
+      .then(data => { if (active) setReviews(data); })
+      .catch(() => { if (active) setReviewsLoadError(true); })
+      .finally(() => { if (active) setReviewsLoading(false); });
+    return () => { active = false; };
   }, [p?.id]);
 
   // Fetch vendor store branding for breadcrumb + seller card logo
@@ -429,6 +448,7 @@ export default function ProductDetailPage() {
 
   const isNegotiable = p.negotiable && p.floor_price < p.price * 0.92;
   const allImages    = (p.gallery && p.gallery.length > 0) ? p.gallery : (p.image ? [p.image] : []);
+  const descriptionItems = getDescriptionItems(p.description);
   // Cuando cantidad > 1, el campo de oferta representa el TOTAL para el lote,
   // no el precio por unidad. offerUnitNum siempre es el equivalente por unidad,
   // que es el único valor que el backend de negociación conoce y valida
@@ -612,10 +632,12 @@ export default function ProductDetailPage() {
       setReviewDone(true);
       setReviewComment('');
       // Refresh list
-      fetch(`/api/tienda/reviews?product_id=${p.id}`)
-        .then(r => r.json())
-        .then(({ reviews: data }: { reviews?: Review[] }) => setReviews(data ?? []))
-        .catch(() => {});
+      fetchProductReviews(p.id)
+        .then(data => {
+          setReviews(data);
+          setReviewsLoadError(false);
+        })
+        .catch(() => setReviewsLoadError(true));
     } catch (err) {
       setReviewError(err instanceof Error ? err.message : 'Error inesperado');
     } finally {
@@ -692,7 +714,7 @@ export default function ProductDetailPage() {
         {/* ── COL A: Galería ── */}
         <ProductGallery key={p.id} images={allImages} productName={p.name} negotiable={isNegotiable} />
         {/* ── COL A row 2: Tabs (desktop: bajo galería / móvil: tras compartir) ── */}
-          <div className="tnd-pdp2-tabs-section">
+          <div id="detalle-producto" className="tnd-pdp2-tabs-section">
             <div className="tnd-pdp2-tabs" role="tablist">
               {([
                 { id: 'descripcion', label: 'Descripción' },
@@ -712,13 +734,15 @@ export default function ProductDetailPage() {
             </div>
             <div className="tnd-pdp2-tab-panel">
               {openSection === 'descripcion' && (
-                <div>
+                <div id="panel-descripcion" role="tabpanel" aria-labelledby="tab-descripcion">
                   {p.short_description && (
-                    <p id={`panel-descripcion`} role="tabpanel" aria-labelledby={`tab-descripcion`} className="tnd-pdp2-short-desc">{p.short_description}</p>
+                    <p className="tnd-pdp2-short-desc">{p.short_description}</p>
                   )}
-                  {p.description
-                    ? <p id={`panel-descripcion-long`} role="tabpanel" aria-labelledby={`tab-descripcion`} className="tnd-pdp2-long-desc">{p.description}</p>
-                    : !p.short_description && <p id={`panel-descripcion-long`} role="tabpanel" aria-labelledby={`tab-descripcion`} className="tnd-pdp2-long-desc" style={{ color: 'var(--tnd-text-muted)' }}>Sin descripción disponible.</p>
+                  {descriptionItems.length > 0
+                    ? <ul className="tnd-pdp2-description-list">{descriptionItems.map((item, index) => <li key={index}>{item}</li>)}</ul>
+                    : p.description
+                      ? <p className="tnd-pdp2-long-desc">{p.description}</p>
+                      : !p.short_description && <p className="tnd-pdp2-long-desc" style={{ color: 'var(--tnd-text-muted)' }}>Sin descripción disponible.</p>
                   }
                 </div>
               )}
@@ -896,6 +920,8 @@ export default function ProductDetailPage() {
                   {/* ── Reviews list ── */}
                   {reviewsLoading ? (
                     <p style={{ textAlign: 'center', color: 'var(--tnd-text-muted)', padding: '20px 0', fontSize: '0.85rem' }}>Cargando reseñas...</p>
+                  ) : reviewsLoadError ? (
+                    <p role="alert" className="tnd-pdp2-long-desc">No se pudieron cargar las reseñas. Intentá nuevamente más tarde.</p>
                   ) : reviews.length === 0 ? (
                     <div className="tnd-pdp2-reviews-empty">
                       <span style={{ fontSize: '2rem' }}>⭐</span>
@@ -943,11 +969,6 @@ export default function ProductDetailPage() {
           <div className="tnd-pdp2-cat-chip">{p.category}</div>
           <h1 className="tnd-pdp2-title">{p.name}</h1>
 
-          {/* Descripción corta inline (visible arriba del precio) */}
-          {p.short_description && (
-            <p className="tnd-pdp2-inline-short">{p.short_description}</p>
-          )}
-
           {/* Rating promedio */}
           {avgRating !== null && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, margin: '-4px 0 8px' }}>
@@ -955,13 +976,18 @@ export default function ProductDetailPage() {
                 <span key={s} style={{ color: s <= Math.round(avgRating) ? '#F5C518' : 'var(--tnd-border)', fontSize: '0.95rem', lineHeight: 1 }}>★</span>
               ))}
               <span style={{ fontSize: '0.83rem', fontWeight: 700, color: 'var(--tnd-text-primary)', marginLeft: 2 }}>{avgRating.toFixed(1)}</span>
-              <button
+              <a href="#detalle-producto"
                 onClick={() => setOpenSection('resenas')}
                 style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '0.75rem', color: 'var(--tnd-text-muted)', textDecoration: 'underline', padding: 0 }}
               >
                 ({reviews.length} {reviews.length === 1 ? 'reseña' : 'reseñas'})
-              </button>
+              </a>
             </div>
+          )}
+          {!reviewsLoading && !reviewsLoadError && reviews.length === 0 && (
+            <a className="tnd-pdp2-no-reviews" href="#detalle-producto" onClick={() => setOpenSection('resenas')}>
+              Aún no hay reseñas
+            </a>
           )}
 
           {/* Precio */}
@@ -980,6 +1006,23 @@ export default function ProductDetailPage() {
                 ? <><span className="tnd-pdp2-stock-dot" />¡Últimas {p.stock} unidades!</>
                 : <><span className="tnd-pdp2-stock-dot" />En stock — {p.stock} disponibles</>
             }
+          </div>
+
+          {p.short_description && <p className="tnd-pdp2-inline-short">{p.short_description}</p>}
+
+          <div className="tnd-pdp2-purchase-details">
+            <a href="#detalle-producto" onClick={() => setOpenSection('envio')}>
+              <span aria-hidden="true">🚚</span>
+              <span><strong>Envío</strong><small>Consultar costo y cobertura por ciudad</small></span>
+              <span aria-hidden="true">›</span>
+            </a>
+            {p.warranty_days != null && p.warranty_days > 0 && (
+              <a href="#detalle-producto" onClick={() => setOpenSection('garantias')}>
+                <span aria-hidden="true">🛡️</span>
+                <span><strong>Garantía de {p.warranty_days} días</strong><small>Ofrecida por el vendedor</small></span>
+                <span aria-hidden="true">›</span>
+              </a>
+            )}
           </div>
 
           {/* ══ DONE state ═══════════════════════════════════ */}
@@ -1098,12 +1141,15 @@ export default function ProductDetailPage() {
 
               {/* Botón negociar */}
               {isNegotiable && !cartAdded && (
-                <button
-                  className={`tnd-pdp2-btn-negotiate${mode === 'negotiate' ? ' open' : ''}`}
-                  onClick={() => setMode(m => m === 'negotiate' ? 'idle' : 'negotiate')}
-                  disabled={submitting}>
-                  🤖 {mode === 'negotiate' ? 'Cerrar negociador' : 'Negociar precio con IA'}
-                </button>
+                <>
+                  <button
+                    className={`tnd-pdp2-btn-negotiate${mode === 'negotiate' ? ' open' : ''}`}
+                    onClick={() => setMode(m => m === 'negotiate' ? 'idle' : 'negotiate')}
+                    disabled={submitting}>
+                    🤖 {mode === 'negotiate' ? 'Cerrar negociador' : 'Negociar precio con IA'}
+                  </button>
+                  {mode !== 'negotiate' && <p className="tnd-pdp2-negotiate-hint">Proponé un precio y recibí una respuesta antes de comprar.</p>}
+                </>
               )}
 
               {/* Panel de negociación */}
@@ -1176,6 +1222,25 @@ export default function ProductDetailPage() {
             </div>
           )}
 
+          <Link href={`/tienda/${p.vendor_id}`} className="tnd-pdp2-seller">
+            <div className="tnd-pdp2-seller-avatar" style={vendorLogo ? { overflow: 'hidden', background: '#fff' } : undefined}>
+              {vendorLogo ? (
+                <img src={vendorLogo} alt={vendorAlias} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+              ) : (
+                vendorAlias.charAt(0).toUpperCase()
+              )}
+            </div>
+            <div className="tnd-pdp2-seller-info">
+              <span className="tnd-pdp2-seller-label">Vendido por</span>
+              <span className="tnd-pdp2-seller-name">{vendorAlias}</span>
+              <span className="tnd-pdp2-seller-verified">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="#16a34a"><path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                Vendedor en TukiMarket
+              </span>
+            </div>
+            <svg className="tnd-pdp2-seller-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </Link>
+
           {/* ── Garantías rápidas ── */}
           <div className="tnd-pdp2-trust-strip">
             <div className="tnd-pdp2-trust-item">
@@ -1202,25 +1267,6 @@ export default function ProductDetailPage() {
             {linkCopied ? '✅ ¡Enlace copiado!' : '🔗 Compartir producto'}
           </button>
 
-          {/* ── Tarjeta vendedor ── */}
-          <Link href={`/tienda/${p.vendor_id}`} className="tnd-pdp2-seller">
-            <div className="tnd-pdp2-seller-avatar" style={vendorLogo ? { overflow: 'hidden', background: '#fff' } : undefined}>
-              {vendorLogo ? (
-                <img src={vendorLogo} alt={vendorAlias} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
-              ) : (
-                vendorAlias.charAt(0).toUpperCase()
-              )}
-            </div>
-            <div className="tnd-pdp2-seller-info">
-              <span className="tnd-pdp2-seller-label">Vendido por</span>
-              <span className="tnd-pdp2-seller-name">{vendorAlias}</span>
-              <span className="tnd-pdp2-seller-verified">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="#16a34a"><path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                Vendedor en TukiMarket
-              </span>
-            </div>
-            <svg className="tnd-pdp2-seller-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-          </Link>
         </div>
       </div>
       {relatedProducts.length > 0 && (

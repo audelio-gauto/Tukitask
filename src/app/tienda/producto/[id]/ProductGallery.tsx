@@ -135,6 +135,13 @@ export default function ProductGallery({ images, productName, negotiable }: Prop
               onClick={() => move(-1)} aria-label="Imagen anterior">‹</button>
             <button type="button" className="tnd-pdp2-arrow tnd-pdp2-arrow-r"
               onClick={() => move(1)} aria-label="Imagen siguiente">›</button>
+            <div className="tnd-pdp2-dots tnd-pdp2-lightbox-dots" aria-label="Seleccionar imagen ampliada">
+              {images.map((url, i) => (
+                <button type="button" key={`${url}-${i}`} onClick={() => setIndex(i)}
+                  className={`tnd-pdp2-dot${index === i ? ' active' : ''}`}
+                  aria-label={`Ver imagen ampliada ${i + 1}`} aria-current={index === i ? 'true' : undefined} />
+              ))}
+            </div>
             <span className="tnd-pdp2-lightbox-count" aria-live="polite">{index + 1} / {images.length}</span>
           </>
         )}

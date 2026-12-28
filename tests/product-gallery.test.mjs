@@ -104,6 +104,12 @@ test('visor accesible navega con teclado y muestra fallos de imagen', () => {
   ui = g.render();
   assert.equal(prevented, true);
   assert.deepEqual(Array.from(ui.count()), [2, ' / ', 2]);
+  assert.equal(ui.labeled('Ver imagen ampliada 2').props['aria-current'], 'true');
+  ui.labeled('Ver imagen ampliada 1').props.onClick();
+  ui = g.render();
+  assert.deepEqual(Array.from(ui.count()), [1, ' / ', 2]);
+  ui.labeled('Ver imagen ampliada 2').props.onClick();
+  ui = g.render();
   const mainImage = ui.nodes.find(node => node.type === 'Image' && node.props.alt === 'Producto');
   mainImage.props.onError();
   ui = g.render();
