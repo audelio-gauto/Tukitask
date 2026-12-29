@@ -4317,6 +4317,41 @@
 .tnd-pdp2-purchase-details small { color: var(--tnd-text-secondary); font-size: 0.77rem; }
 .tnd-pdp2-purchase-details a:focus-visible { outline: 3px solid #3a7ed7; outline-offset: -3px; }
 .tnd-pdp2-negotiate-hint { margin: -4px 2px 0; color: var(--tnd-text-secondary); font-size: 0.77rem; line-height: 1.4; }
+.tnd-shipping-search { display: grid; gap: 10px; }
+.tnd-shipping-search label, .tnd-shipping-choices > strong {
+  color: var(--tnd-text-primary); font-size: 0.9rem; font-weight: 700;
+}
+.tnd-shipping-search-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.tnd-shipping-search-row input {
+  flex: 1 1 180px; min-width: 0; height: 44px; padding: 0 12px;
+  border: 1px solid var(--tnd-border); border-radius: 10px;
+  background: var(--tnd-surface); color: var(--tnd-text-primary); font-size: 1rem;
+}
+.tnd-shipping-search-row > button {
+  min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px;
+  background: var(--tnd-accent); color: var(--tnd-accent-text); font-weight: 700; cursor: pointer;
+}
+.tnd-shipping-message { margin: 0; color: var(--tnd-text-secondary); font-size: 0.82rem; line-height: 1.5; }
+.tnd-shipping-result {
+  display: grid; gap: 6px; padding: 14px; border: 1px solid var(--tnd-border);
+  border-radius: 12px; background: var(--tnd-surface-2); color: var(--tnd-text-primary);
+  font-size: 0.85rem; line-height: 1.5; overflow-wrap: anywhere;
+}
+.tnd-shipping-result span:last-of-type { color: var(--tnd-text-secondary); font-size: 0.78rem; }
+.tnd-shipping-choices { display: grid; gap: 10px; padding-top: 6px; }
+.tnd-shipping-city-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.tnd-shipping-city-list button {
+  min-height: 40px; padding: 7px 12px; border: 1px solid var(--tnd-border); border-radius: 20px;
+  background: var(--tnd-surface); color: var(--tnd-text-primary); font-weight: 600; cursor: pointer;
+}
+.tnd-shipping-city-list button[aria-pressed="true"] { border-color: var(--tnd-accent); background: var(--tnd-surface-2); }
+.tnd-shipping-show-all {
+  justify-self: start; padding: 4px 0; border: 0; background: transparent;
+  color: var(--tnd-text-primary); text-decoration: underline; font-weight: 700; cursor: pointer;
+}
+.tnd-shipping-search button:focus-visible, .tnd-shipping-search input:focus-visible {
+  outline: 3px solid #3a7ed7; outline-offset: 2px;
+}
 @media (max-width: 1024px), (hover: none) and (pointer: coarse) {
   .tnd-pdp2-gallery-main .tnd-pdp2-arrow,
   .tnd-pdp2-lightbox .tnd-pdp2-arrow { display: none; }

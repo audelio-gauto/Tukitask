@@ -1,13 +1,14 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useParams, useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
 import { authFetch } from '@/lib/authFetch';
 import { useCart } from '../../cart-context';
-import { DEFAULT_DELIVERY_CITIES, gs, normalizeCityName, type DeliveryCityConfig } from '../../data';
+import { gs, normalizeCityName } from '../../data';
 import ProductGallery from './ProductGallery';
+import { findShippingCities, getShippingCities, type ShippingCity, type ShippingState } from './shipping';
 
 /* ── Deal strength meter (floor price never revealed to user) ── */
 function getDealStrength(offer: number, price: number, floor: number) {
@@ -136,34 +137,6 @@ async function fetchProductReviews(productId: string): Promise<Review[]> {
   return data.reviews;
 }
 
-function normalizeDeliveryCityEntry(raw: unknown): DeliveryCityConfig | null {
-  if (!raw || typeof raw !== 'object') {
-    if (typeof raw === 'string' && raw.trim()) {
-      return { city: raw.trim(), shipping_price: 25000, cash_on_delivery: true, transfer: true };
-    }
-    return null;
-  }
-
-  const item = raw as Record<string, unknown>;
-  const city = String(item.city ?? item.name ?? '').trim();
-  if (!city) return null;
-
-  return {
-    city,
-    shipping_price: Number(item.shipping_price ?? item.price ?? 0) || 0,
-    cash_on_delivery: Boolean(item.cash_on_delivery ?? item.cashOnDelivery ?? true),
-    transfer: Boolean(item.transfer ?? item.bank_transfer ?? true),
-    ...(item.delivery_days != null ? { delivery_days: Number(item.delivery_days) } : {}),
-  };
-}
-
-function normalizeDeliveryCities(raw: unknown): DeliveryCityConfig[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map(normalizeDeliveryCityEntry)
-    .filter((entry): entry is DeliveryCityConfig => Boolean(entry));
-}
-
 /* ══════════════════════════════════════════════════════════════ */
 export default function ProductDetailPage() {
   const params = useParams();
@@ -200,15 +173,12 @@ export default function ProductDetailPage() {
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const [reviewError,      setReviewError]      = useState<string | null>(null);
   const [reviewDone,       setReviewDone]       = useState(false);
-  const [vendorDeliveryCities, setVendorDeliveryCities] = useState<DeliveryCityConfig[]>([]);
+  const [shippingState, setShippingState] = useState<ShippingState>({ status: 'loading', vendorId: '' });
   const [shippingCityQuery, setShippingCityQuery] = useState('');
-  const [shippingCityCheck, setShippingCityCheck] = useState<{
-    city: string;
-    available: boolean;
-    shipping_price: number;
-    methods: string[];
-    delivery_days?: number;
-  } | null>(null);
+  const [selectedShippingCity, setSelectedShippingCity] = useState<ShippingCity | null>(null);
+  const [showAllCities, setShowAllCities] = useState(false);
+  const [shippingSearchMessage, setShippingSearchMessage] = useState('');
+  const shippingCityInputRef = useRef<HTMLInputElement>(null);
 
   // Si el usuario cambia la cantidad, reseteamos el campo de oferta para
   // evitar ambigüedad entre "oferta por unidad" y "oferta por el total".
@@ -316,18 +286,28 @@ export default function ProductDetailPage() {
   useEffect(() => {
     if (!p?.vendor_id) return;
 
+    const vendorId = p.vendor_id;
+    let active = true;
+    setShippingState({ status: 'loading', vendorId });
+    setSelectedShippingCity(null);
+    setShippingCityQuery('');
+    setShippingSearchMessage('');
+    setShowAllCities(false);
+
     const loadVendorBranding = async () => {
       try {
         const { data, error } = await supabase
           .from('store_configs')
           .select('config')
-          .eq('vendor_id', p.vendor_id)
+          .eq('vendor_id', vendorId)
           .maybeSingle();
 
+        if (!active) return;
+        if (error) throw error;
         const cfg = (data?.config ?? {}) as {
           storeName?: string;
           logoImage?: string;
-          deliveryCities?: DeliveryCityConfig[];
+          deliveryCities?: unknown;
         };
 
         if (cfg?.storeName) setVendorStoreName(cfg.storeName);
@@ -336,40 +316,18 @@ export default function ProductDetailPage() {
         if (cfg?.logoImage) setVendorLogo(cfg.logoImage);
         else setVendorLogo(null);
 
-        let vendorCities = normalizeDeliveryCities(cfg.deliveryCities);
-
-        if (!vendorCities.length && !error) {
-          try {
-            const adminRes = await fetch('/api/admin/delivery-cities', { cache: 'no-store' });
-            if (adminRes.ok) {
-              const adminJson = await adminRes.json();
-              const adminCities = normalizeDeliveryCities(adminJson?.cities ?? []);
-              if (adminCities.length) vendorCities = adminCities;
-            }
-          } catch {
-            // Ignore admin fallback errors and keep vendor defaults below.
-          }
-        }
-
-        const finalCities = vendorCities.length ? vendorCities : DEFAULT_DELIVERY_CITIES;
-
-        setVendorDeliveryCities(finalCities
-          .map(city => ({
-            city: String(city.city ?? '').trim(),
-            shipping_price: Number(city.shipping_price ?? 0) || 0,
-            cash_on_delivery: Boolean(city.cash_on_delivery),
-            transfer: Boolean(city.transfer),
-            delivery_days: city.delivery_days != null ? Number(city.delivery_days) : undefined,
-          }))
-          .filter(city => city.city));
+        const cities = getShippingCities(cfg.deliveryCities);
+        setShippingState(cities.length ? { status: 'ready', cities, vendorId } : { status: 'unconfigured', vendorId });
       } catch {
+        if (!active) return;
         setVendorStoreName(null);
         setVendorLogo(null);
-        setVendorDeliveryCities(DEFAULT_DELIVERY_CITIES);
+        setShippingState({ status: 'error', vendorId });
       }
     };
 
     void loadVendorBranding();
+    return () => { active = false; };
   }, [p?.vendor_id]);
 
   useEffect(() => {
@@ -645,48 +603,32 @@ export default function ProductDetailPage() {
     }
   }
 
-  const deliveryCitySuggestions = shippingCityQuery.trim()
-    ? vendorDeliveryCities.filter(item => {
-        const city = normalizeCityName(item.city);
-        const query = normalizeCityName(shippingCityQuery);
-        return city.includes(query) || query.includes(city);
-      }).slice(0, 8)
-    : vendorDeliveryCities.slice(0, 6);
+  const currentShippingState: ShippingState = shippingState.vendorId === p.vendor_id
+    ? shippingState : { status: 'loading', vendorId: p.vendor_id };
+  const currentSelectedCity = currentShippingState.status === 'ready' ? selectedShippingCity : null;
+  const matchingCities = currentShippingState.status === 'ready'
+    ? findShippingCities(currentShippingState.cities, shippingCityQuery) : [];
+  const visibleCities = showAllCities || shippingCityQuery.trim()
+    ? matchingCities : matchingCities.slice(0, 6);
+  const shippingPriceText = currentSelectedCity?.freeShipping
+    ? 'Envío gratis'
+    : currentSelectedCity?.shippingPrice != null
+      ? gs(currentSelectedCity.shippingPrice)
+      : 'Costo a confirmar';
 
-  function checkShippingCity(cityOverride?: string) {
-    const query = (cityOverride ?? shippingCityQuery).trim();
-    if (!query) {
-      setShippingCityCheck(null);
-      return;
-    }
+  function selectShippingCity(city: ShippingCity) {
+    setSelectedShippingCity(city);
+    setShippingCityQuery(city.city);
+    setShippingSearchMessage('');
+  }
 
-    const normalizedQuery = normalizeCityName(query);
-    const match = vendorDeliveryCities.find(item => {
-      const target = normalizeCityName(item.city);
-      return target === normalizedQuery || target.includes(normalizedQuery) || normalizedQuery.includes(target);
-    });
-
-    if (!match) {
-      setShippingCityCheck({
-        city: query,
-        available: false,
-        shipping_price: 0,
-        methods: [],
-      });
-      return;
-    }
-
-    const methods: string[] = [];
-    if (match.cash_on_delivery) methods.push('Efectivo');
-    if (match.transfer) methods.push('Transferencia');
-
-    setShippingCityCheck({
-      city: match.city,
-      available: true,
-      shipping_price: Number(match.shipping_price ?? 0),
-      methods,
-      delivery_days: match.delivery_days,
-    });
+  function checkShippingCity() {
+    const normalized = normalizeCityName(shippingCityQuery);
+    const exact = matchingCities.filter(city => normalizeCityName(city.city) === normalized);
+    if (exact.length === 1) selectShippingCity(exact[0]);
+    else setShippingSearchMessage(normalized
+      ? 'Seleccioná una ciudad de la lista para consultar el envío.'
+      : 'Ingresá o seleccioná una ciudad.');
   }
 
   function reset() {
@@ -748,101 +690,64 @@ export default function ProductDetailPage() {
               )}
               {openSection === 'envio' && (
                 <div id={`panel-envio`} role="tabpanel" aria-labelledby={`tab-envio`} className="tnd-pdp2-info-grid">
-                  <div style={{ display: 'grid', gap: 14 }}>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <input
-                        type="text"
-                        value={shippingCityQuery}
-                        onChange={e => setShippingCityQuery(e.target.value)}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            checkShippingCity();
-                          }
-                        }}
-                        placeholder="Buscar tu ciudad"
-                        style={{
-                          flex: 1,
-                          minWidth: 180,
-                          height: 42,
-                          padding: '0 12px',
-                          borderRadius: 10,
-                          border: '1px solid var(--tnd-border)',
-                          background: 'var(--tnd-surface)',
-                          color: 'var(--tnd-text-primary)',
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => checkShippingCity()}
-                        style={{
-                          height: 42,
-                          padding: '0 14px',
-                          borderRadius: 10,
-                          border: 'none',
-                          background: 'var(--tnd-accent)',
-                          color: 'var(--tnd-accent-text)',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Verificar
-                      </button>
-                    </div>
-
-                    {shippingCityCheck && (
-                      <div
-                        className={shippingCityCheck.available ? 'tnd-shipping-status success' : 'tnd-shipping-status danger'}
-                        style={{
-                          borderRadius: 12,
-                          border: `1px solid ${shippingCityCheck.available ? '#86efac' : 'rgba(239, 68, 68, 0.35)'}`,
-                          background: shippingCityCheck.available ? 'rgba(34, 197, 94, 0.06)' : 'rgba(239, 68, 68, 0.04)',
-                          padding: '12px 14px',
-                        }}
-                      >
-                        <div className="tnd-shipping-status-head">
-                          <span className="tnd-shipping-status-icon">{shippingCityCheck.available ? '✓' : '!'}</span>
-                          <p style={{ margin: 0, color: 'var(--tnd-text-primary)', fontWeight: 800 }}>
-                            {shippingCityCheck.available ? 'Envío disponible' : 'Sin entrega en esta ciudad'}
-                          </p>
-                        </div>
-                        <p style={{ margin: '6px 0 0', fontSize: '0.82rem', color: 'var(--tnd-text-muted)', lineHeight: 1.5 }}>
-                          {shippingCityCheck.available
-                            ? `${shippingCityCheck.city}: ${shippingCityCheck.shipping_price === 0 ? 'Envío gratis' : gs(shippingCityCheck.shipping_price)} · ${shippingCityCheck.methods.join(' · ') || 'Pago al confirmar'}${shippingCityCheck.delivery_days ? ` · Tu compra llega a vos en ${shippingCityCheck.delivery_days} días` : ''}`
-                            : `No hay entrega en ${shippingCityCheck.city} para este vendedor en este momento.`}
-                        </p>
+                  {currentShippingState.status === 'loading' && <p className="tnd-shipping-message" role="status">Cargando ciudades de entrega…</p>}
+                  {currentShippingState.status === 'error' && <p className="tnd-shipping-message" role="alert">No se pudo consultar la cobertura. Intentá nuevamente más tarde.</p>}
+                  {currentShippingState.status === 'unconfigured' && <p className="tnd-shipping-message">La cobertura y el costo de envío están a confirmar con el vendedor.</p>}
+                  {currentShippingState.status === 'ready' && (
+                    <div className="tnd-shipping-search">
+                      <label htmlFor="shipping-city">¿Dónde querés recibir tu compra?</label>
+                      <div className="tnd-shipping-search-row">
+                        <input ref={shippingCityInputRef} id="shipping-city" type="text" value={shippingCityQuery}
+                          onChange={e => {
+                            setShippingCityQuery(e.target.value);
+                            setSelectedShippingCity(null);
+                            setShippingSearchMessage('');
+                          }}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              checkShippingCity();
+                            }
+                          }}
+                          autoComplete="off" placeholder="Buscar tu ciudad" aria-describedby="shipping-city-help" />
+                        <button type="button" onClick={checkShippingCity}>Verificar</button>
                       </div>
-                    )}
-
-                    <div style={{ display: 'grid', gap: 8 }}>
-                      <p style={{ margin: 0, fontWeight: 700, color: 'var(--tnd-text-primary)' }}>Ciudades de entrega del vendedor</p>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                        {deliveryCitySuggestions.length > 0 ? deliveryCitySuggestions.map(item => (
-                          <button
-                            key={item.city}
-                            type="button"
-                            onClick={() => { setShippingCityQuery(item.city); checkShippingCity(item.city); }}
-                            style={{
-                              padding: '6px 10px',
-                              borderRadius: 999,
-                              background: 'rgba(245, 197, 24, 0.08)',
-                              border: '1px solid rgba(245, 197, 24, 0.24)',
-                              color: 'var(--tnd-text-primary)',
-                              fontSize: '0.76rem',
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {item.city}
+                      <p id="shipping-city-help" className="tnd-shipping-message">Escribí y seleccioná una ciudad de la lista.</p>
+                      {shippingSearchMessage && <p className="tnd-shipping-message" role="status">{shippingSearchMessage}</p>}
+                      {currentSelectedCity && (
+                        <div className="tnd-shipping-result" role="status">
+                          <strong>Entrega en {currentSelectedCity.city}</strong>
+                          <span>🚚 {shippingPriceText}</span>
+                          {currentSelectedCity.deliveryDays !== null && <span>📅 Entrega estimada: {currentSelectedCity.deliveryDays} días</span>}
+                          <span>Medios de pago y costo final: consultar al finalizar la compra.</span>
+                          <button type="button" className="tnd-shipping-show-all" onClick={() => {
+                            setSelectedShippingCity(null);
+                            setShippingCityQuery('');
+                            setShippingSearchMessage('');
+                            setShowAllCities(true);
+                            shippingCityInputRef.current?.focus();
+                          }}>Cambiar ciudad</button>
+                        </div>
+                      )}
+                      <div className="tnd-shipping-choices">
+                        <strong>Ciudades de entrega del vendedor</strong>
+                        {visibleCities.length ? (
+                          <div className="tnd-shipping-city-list">
+                            {visibleCities.map((city, index) => (
+                              <button type="button" key={`${city.city}-${index}`}
+                                onClick={() => selectShippingCity(city)}
+                                aria-pressed={currentSelectedCity === city}>{city.city}</button>
+                            ))}
+                          </div>
+                        ) : <p className="tnd-shipping-message">No encontramos esa ciudad. Probá con otro nombre.</p>}
+                        {!shippingCityQuery.trim() && matchingCities.length > 6 && (
+                          <button type="button" className="tnd-shipping-show-all" onClick={() => setShowAllCities(value => !value)}>
+                            {showAllCities ? 'Mostrar menos' : `Ver todas las ciudades (${matchingCities.length})`}
                           </button>
-                        )) : (
-                          <span style={{ color: 'var(--tnd-text-muted)', fontSize: '0.8rem' }}>Sin ciudades configuradas todavía.</span>
                         )}
                       </div>
                     </div>
-
-                    <div className="tnd-pdp2-info-row"><span>Cobertura</span><strong>{vendorDeliveryCities.length > 0 ? `${vendorDeliveryCities.length} ciudades activas` : 'Depende del vendedor'}</strong></div>
-                  </div>
+                  )}
                 </div>
               )}
               {openSection === 'garantias' && (
@@ -1013,7 +918,8 @@ export default function ProductDetailPage() {
           <div className="tnd-pdp2-purchase-details">
             <a href="#detalle-producto" onClick={() => setOpenSection('envio')}>
               <span aria-hidden="true">🚚</span>
-              <span><strong>Envío</strong><small>Consultar costo y cobertura por ciudad</small></span>
+              <span><strong>{currentSelectedCity ? `Envío a ${currentSelectedCity.city}` : 'Envío'}</strong>
+                <small>{currentSelectedCity ? `${shippingPriceText} · Cambiar ciudad` : 'Consultar costo y cobertura por ciudad'}</small></span>
               <span aria-hidden="true">›</span>
             </a>
             {p.warranty_days != null && p.warranty_days > 0 && (

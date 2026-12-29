@@ -71,6 +71,7 @@ function renderProduct(overrides) {
       return [value, () => {}];
     },
     useEffect() {},
+    useRef(initial) { return { current: initial }; },
   };
   const exports = {};
   vm.runInNewContext(pageCode, {
@@ -85,6 +86,7 @@ function renderProduct(overrides) {
       if (name === '../../cart-context') return { useCart: () => ({ addItem() {} }) };
       if (name === '../../data') return { DEFAULT_DELIVERY_CITIES: [], gs: value => `Gs. ${value}`, normalizeCityName: value => value };
       if (name === './ProductGallery') return { __esModule: true, default: 'ProductGallery' };
+      if (name === './shipping') return { findShippingCities: () => [], getShippingCities: () => [] };
       throw new Error(`Unexpected import: ${name}`);
     },
   });
