@@ -141,6 +141,20 @@ negociada ni el costo de envío. En móvil y tablet se abren desde «Filtrar»;
 en escritorio aparecen en una columna lateral. Los resultados y el contador
 se consultan de nuevo al cambiar los filtros.
 
+## Mi tienda del vendedor
+
+El editor conserva la plantilla existente y permite personalizar su identidad,
+portada, colores y orden de secciones. El enlace público usa el identificador
+del vendedor; la vista previa muestra productos publicados y la tienda abierta
+en otra pestaña muestra la última configuración guardada.
+
+Las categorías se obtienen de los productos publicados, no de filtros escritos
+manualmente. La sección de productos recientes sigue el orden de publicación y
+no representa un ranking de ventas. La verificación solo se muestra cuando el
+servicio la confirma y los textos de satisfacción manuales no se publican.
+Los ajustes SEO guardados se conservan, pero no se ofrecen en el editor porque
+todavía no se aplican a los metadatos de la tienda.
+
 ## Aplicación Android y retirada de la PWA
 
 La APK usa la aplicación web en vivo configurada en `capacitor.config.ts`.

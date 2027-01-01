@@ -81,7 +81,7 @@ export async function GET(req: Request) {
     query.range(from, from + limit - 1),
     searchParams.get('include_categories') === '1'
       ? db.from('vendor_catalog_taxonomies')
-        .select('slug')
+        .select('slug, name')
         .eq('taxonomy_type', 'category')
         .eq('is_active', true)
         .order('sort_order', { ascending: true })
@@ -138,6 +138,9 @@ export async function GET(req: Request) {
   return NextResponse.json({
     products,
     categories,
+    category_labels: Object.fromEntries(
+      (taxonomyResult.data ?? []).map((item: { slug: string; name: string }) => [item.slug, item.name])
+    ),
     pagination: {
       page,
       limit,

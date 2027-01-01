@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
 import { gs } from '../data';
 import type { DbProduct } from '@/types/market';
+import { loadStoreProducts, recentProductsTitle, storeCategories, storeCategoryKey, storeCategoryLabel, storeSectionOrder } from '../storePresentation';
 
 /* Inline type — mirrors StoreTemplateConfig from /vendedor/plantillas/page */
 interface StoreTemplateConfig {
@@ -99,11 +100,16 @@ export default function VendorStorePage() {
   const [configRetry, setConfigRetry] = useState(0);
   const [vendorBotEnabled, setVendorBotEnabled] = useState(true);
   const [verificationBlocked, setVerificationBlocked] = useState(false);
+  const [verified, setVerified] = useState(false);
   const [verificationMsg, setVerificationMsg] = useState('');
   const [activeCat, setActiveCat] = useState('Todos');
   const [search,    setSearch]    = useState('');
 
   const [dbProducts, setDbProducts] = useState<DbProduct[]>([]);
+  const [categoryLabels, setCategoryLabels] = useState<Record<string, string>>({});
+  const [productsLoading, setProductsLoading] = useState(true);
+  const [productsError, setProductsError] = useState(false);
+  const [productsRetry, setProductsRetry] = useState(0);
 
   const IS_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(vendorId);
   const DEFAULT_CFG: StoreTemplateConfig = {
@@ -204,18 +210,22 @@ export default function VendorStorePage() {
 
   useEffect(() => {
     if (!vendorId || !IS_UUID) return;
+    setVerified(false);
     fetch(`/api/tienda/vendor-verification?vendor_id=${encodeURIComponent(vendorId)}`)
       .then(async (res) => {
         if (!res.ok) {
+          setVerified(false);
           setVerificationBlocked(false);
           setVerificationMsg('');
           return;
         }
         const json = await res.json();
         setVerificationBlocked(Boolean(json.blocked));
+        setVerified(json.blocked === false);
         setVerificationMsg(json.message || '');
       })
       .catch(() => {
+        setVerified(false);
         setVerificationBlocked(false);
         setVerificationMsg('');
       });
@@ -233,34 +243,49 @@ export default function VendorStorePage() {
 
   /* fetch real published products for this vendor via API route */
   useEffect(() => {
+    const controller = new AbortController();
     const fetchVendorProducts = async () => {
-      let uid = vendorId;
-      if (vendorId === 'mi-tienda') {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) return;
-        uid = user.id;
-      } else if (!IS_UUID) {
-        return; // unknown slug — no products
-      }
-      const res = await fetch(`/api/tienda/products?vendor_id=${encodeURIComponent(uid)}&limit=100`);
-      if (res.ok) {
-        const { products } = await res.json();
-        if (products) setDbProducts(products);
+      setProductsLoading(true);
+      setProductsError(false);
+      setDbProducts([]);
+      setCategoryLabels({});
+      try {
+        let uid = vendorId;
+        if (vendorId === 'mi-tienda') {
+          const { data: { user } } = await supabase.auth.getUser();
+          if (!user) throw new Error('Iniciá sesión para ver los productos de tu tienda.');
+          uid = user.id;
+        } else if (!IS_UUID) {
+          return;
+        }
+        const data = await loadStoreProducts(uid, controller.signal);
+        if (!controller.signal.aborted) {
+          setCategoryLabels(data.categoryLabels);
+          setDbProducts(data.products);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          console.error('Error al cargar productos de la tienda:', error);
+          setProductsError(true);
+        }
+      } finally {
+        if (!controller.signal.aborted) setProductsLoading(false);
       }
     };
     fetchVendorProducts();
-  }, [vendorId, IS_UUID]);
+    return () => controller.abort();
+  }, [vendorId, IS_UUID, productsRetry]);
 
   const activeCfg = cfg;
 
   type MergedProduct = {
     id: string; vendorId: string; name: string; category: string;
-    emoji: string; image?: string | null; price: number; floorPrice: number; stock: number;
+    emoji: string; image?: string | null; price: number; floorPrice: number; stock: number; negotiable: boolean;
     shortDescription?: string | null; avgRating?: number | null; reviewCount?: number;
   };
   const dbMapped: MergedProduct[] = dbProducts.map(p => ({
     id: p.id, vendorId: p.vendor_id, name: p.name, category: p.category,
-    emoji: '📦', image: p.image, price: p.price, floorPrice: p.floor_price, stock: p.stock,
+    emoji: '📦', image: p.image, price: p.price, floorPrice: p.floor_price, stock: p.stock, negotiable: p.negotiable,
     shortDescription: p.short_description, avgRating: p.avg_rating, reviewCount: p.review_count,
   }));
   const products: MergedProduct[] = dbMapped;
@@ -337,19 +362,23 @@ export default function VendorStorePage() {
   const acc       = activeCfg.accentColor;
   const accText   = activeCfg.accentText;
   const heroGrad  = `linear-gradient(135deg, ${activeCfg.heroGrad1} 0%, ${activeCfg.heroGrad2} 60%, ${activeCfg.heroGrad1} 100%)`;
-  const waUrl     = `https://wa.me/595${activeCfg.whatsapp.replace(/^0/, '')}`;
+  const waNumber  = (activeCfg.whatsapp ?? '').replace(/\D/g, '').replace(/^0/, '');
+  const waUrl     = `https://wa.me/${waNumber.startsWith('595') ? waNumber : `595${waNumber}`}`;
 
   /* Filter products */
-  const baseCats  = Array.isArray(activeCfg.categories) && activeCfg.categories.length > 0 ? activeCfg.categories : ['Todos'];
-  const extraCats = Array.from(new Set(dbMapped.map(p => p.category).filter(c => !baseCats.includes(c))));
-  const cats      = extraCats.length > 0 ? [...baseCats, ...extraCats] : baseCats;
+  const cats = ['Todos', ...storeCategories(products, categoryLabels).filter(category => storeCategoryKey(category, categoryLabels) !== 'todos')];
   const visibleProducts = products.filter(p => {
-    const catMatch = activeCat === 'Todos' || p.category === activeCat;
+    const catMatch = activeCat === 'Todos' || storeCategoryKey(p.category, categoryLabels) === storeCategoryKey(activeCat, categoryLabels);
     const srchMatch = !search || p.name.toLowerCase().includes(search.toLowerCase());
     return catMatch && srchMatch;
   });
 
   const storeFontFamily = activeCfg.storeFont ? (FONT_CSS[activeCfg.storeFont] ?? '') : '';
+  const order = storeSectionOrder(activeCfg.sectionOrder);
+  const sectionStyle = (id: string) => ({
+    order: order.indexOf(id),
+    textAlign: activeCfg.sectionAlignment?.[id] ?? 'left' as const,
+  });
   const hbo = activeCfg.heroBlockOrder ?? DEFAULT_HERO_BLOCK_ORDER;
   const hba = activeCfg.heroBlockAlignment ?? {};
   const hBlockAlign = (id: string) => {
@@ -359,10 +388,10 @@ export default function VendorStorePage() {
     return {};
   };
   return (
-    <div style={storeFontFamily ? { fontFamily: storeFontFamily } : {}}>
+    <div style={{ display: 'flex', flexDirection: 'column', background: activeCfg.bodyBg || undefined, ...(storeFontFamily ? { fontFamily: storeFontFamily } : {}) }}>
       {/* ── Breadcrumb ── */}
       {activeCfg.showBreadcrumb !== false && (
-        <div style={{ padding: '12px 24px 0', maxWidth: 1280, margin: '0 auto', display: 'flex', gap: 8, fontSize: '0.8rem', alignItems: 'center' }}>
+        <div style={{ order: -1, padding: '12px 24px 0', maxWidth: 1280, width: '100%', margin: '0 auto', display: 'flex', gap: 8, fontSize: '0.8rem', alignItems: 'center' }}>
           <Link href="/tienda" className="tnd-back-link">Catálogo</Link>
           <span style={{ color: 'var(--tnd-text-muted)' }}>›</span>
           <span style={{ color: 'var(--tnd-text-muted)' }}>{activeCfg.storeName}</span>
@@ -370,7 +399,7 @@ export default function VendorStorePage() {
       )}
 
       {/* ══ HERO ══════════════════════════════════════════════ */}
-      <div style={{ backgroundImage: activeCfg.heroCoverImage ? `linear-gradient(rgba(0,0,0,0.6), rgba(0,0,0,0.6)), url(${activeCfg.heroCoverImage})` : heroGrad, backgroundSize: 'cover', backgroundPosition: 'center', padding: '48px 24px 40px', position: 'relative', overflow: 'hidden', marginBottom: 0 }}>
+      <div style={{ ...sectionStyle('hero'), backgroundImage: activeCfg.heroCoverImage ? `linear-gradient(rgba(0,0,0,0.6), rgba(0,0,0,0.6)), url(${activeCfg.heroCoverImage})` : heroGrad, backgroundSize: 'cover', backgroundPosition: 'center', padding: '48px 24px 40px', position: 'relative', overflow: 'hidden', marginBottom: 0 }}>
         {/* glow orbs */}
         <div style={{ position: 'absolute', top: -80, right: -80, width: 360, height: 360, background: `radial-gradient(circle, ${acc}18 0%, transparent 70%)`, pointerEvents: 'none' }} />
         <div style={{ position: 'absolute', bottom: -40, left: -40, width: 220, height: 220, background: `radial-gradient(circle, ${acc}10 0%, transparent 70%)`, pointerEvents: 'none' }} />
@@ -392,33 +421,16 @@ export default function VendorStorePage() {
                       <span style={{ fontSize: '0.72rem', fontWeight: 700, color: acc, textTransform: 'uppercase', letterSpacing: '0.06em' }}>🛒 {activeCfg.storeName}</span>
                     </div>
                   )}
-                    <div style={{ fontSize: '1.75rem', fontWeight: 900, color: '#fff', lineHeight: 1.15, whiteSpace: 'pre-line' }}>{activeCfg.heroTagline}</div>
+                    <div style={{ fontSize: activeCfg.heroTitleFontSize ?? 28, fontWeight: 900, color: activeCfg.heroTitleColor ?? '#fff', lineHeight: 1.15, whiteSpace: 'pre-line' }}>{activeCfg.heroTagline}</div>
                   </div>
                 </div>
               </div>
             );
             if (blockId === 'description') return (
-              <p key="description" style={{ fontSize: '0.95rem', color: 'rgba(255,255,255,0.58)', maxWidth: 560, lineHeight: 1.65, margin: '0 0 20px', textAlign: (hba['description'] ?? 'left') as 'left' | 'center' | 'right' }}>
+              <p key="description" style={{ fontSize: activeCfg.heroDescFontSize ?? 14, color: activeCfg.heroDescColor ?? '#94a3b8', maxWidth: 560, lineHeight: 1.65, margin: '0 0 20px', textAlign: (hba['description'] ?? 'left') as 'left' | 'center' | 'right' }}>
                 {activeCfg.heroDescription}
               </p>
             );
-            if (blockId === 'reviews') return activeCfg.showReviewsStrip !== false ? (
-              <div key="reviews" style={{ ...bs, marginBottom: 24 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <div style={{ display: 'flex' }}>
-                    {(activeCfg.reviewsAvatars ?? ['👩','👨','👩🏽','👨🏻']).map((av, i) => (
-                      <div key={i} style={{ width: 30, height: 30, borderRadius: '50%', background: `${acc}28`, border: `2px solid ${acc}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1rem', marginLeft: i > 0 ? -9 : 0, position: 'relative', zIndex: 4 - i }}>{av}</div>
-                    ))}
-                  </div>
-                  <div>
-                    <div style={{ display: 'flex', gap: 1, marginBottom: 2 }}>
-                      {'★★★★★'.split('').map((s, i) => <span key={i} style={{ color: acc, fontSize: '0.88rem' }}>{s}</span>)}
-                    </div>
-                    <div style={{ fontSize: '0.74rem', color: 'rgba(255,255,255,0.55)' }}>{activeCfg.reviewsCount ?? '+127 clientes satisfechos'}</div>
-                  </div>
-                </div>
-              </div>
-            ) : null;
             if (blockId === 'search') return activeCfg.showHeroSearch !== false ? (
               <div key="search" style={{ ...bs, marginBottom: 28 }}>
                 <div style={{ display: 'flex', gap: 10, maxWidth: 540, width: '100%' }}>
@@ -429,7 +441,7 @@ export default function VendorStorePage() {
                     onChange={e => setSearch(e.target.value)}
                     style={{ flex: 1, height: 50, background: 'rgba(255,255,255,0.09)', border: '1px solid rgba(255,255,255,0.18)', borderRadius: 13, padding: '0 18px', color: '#fff', fontSize: '0.95rem', outline: 'none', boxSizing: 'border-box' }}
                   />
-                  <button style={{ height: 50, padding: '0 22px', background: acc, color: accText, border: 'none', borderRadius: 13, fontSize: '0.92rem', fontWeight: 700, cursor: 'pointer', flexShrink: 0 }} onClick={() => {}}>Buscar</button>
+                  <button style={{ height: 50, padding: '0 22px', background: acc, color: accText, border: 'none', borderRadius: activeCfg.btnRadius ?? 13, fontSize: '0.92rem', fontWeight: 700, cursor: 'pointer', flexShrink: 0 }} onClick={() => document.getElementById('store-products')?.scrollIntoView({ behavior: 'smooth' })}>Buscar</button>
                 </div>
               </div>
             ) : null;
@@ -439,10 +451,10 @@ export default function VendorStorePage() {
                   {activeCfg.showStats !== false && (
                     <>
                       <div>
-                        <div style={{ fontSize: '1.4rem', fontWeight: 900, color: acc }}>{activeCfg.statNum || products.length}</div>
-                        <div style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.4)' }}>{activeCfg.statLabel}</div>
+                        <div style={{ fontSize: '1.4rem', fontWeight: 900, color: acc }}>{productsLoading ? '…' : productsError ? '—' : products.length}</div>
+                        <div style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.4)' }}>Productos</div>
                       </div>
-                      {activeCfg.robotEnabled && (
+                      {activeCfg.robotEnabled && vendorBotEnabled && (
                         <div>
                           <div style={{ fontSize: '1.4rem' }}>🤖</div>
                           <div style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.4)' }}>{activeCfg.robotLabel ?? 'Robot Negociador'}</div>
@@ -450,7 +462,7 @@ export default function VendorStorePage() {
                       )}
                     </>
                   )}
-                  {activeCfg.showWhatsApp !== false && (
+                  {activeCfg.showWhatsApp !== false && waNumber.length >= 9 && waNumber.length <= 15 && (
                     <a href={waUrl} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, height: 38, padding: '0 16px', background: '#25D366', color: '#fff', borderRadius: 10, fontSize: '0.82rem', fontWeight: 700, textDecoration: 'none', marginLeft: 'auto' }}>
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.124.558 4.17 1.542 5.953L.057 23.887a.5.5 0 0 0 .615.615l5.95-1.48A11.945 11.945 0 0 0 12 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.948 0-3.808-.524-5.408-1.449l-.388-.222-4.01.996.999-3.935-.244-.401A9.953 9.953 0 0 1 2 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg>
                       WhatsApp
@@ -465,8 +477,8 @@ export default function VendorStorePage() {
       </div>
 
       {/* ── Barra de info de la tienda ── */}
-      {activeCfg.showInfoBar !== false && (
-        <div style={{ background: 'var(--tnd-surface)', borderBottom: '1px solid var(--tnd-border)', padding: '10px 24px' }}>
+      {activeCfg.showInfoBar !== false && verified && (
+        <div style={{ ...sectionStyle('infoBar'), background: 'var(--tnd-surface)', borderBottom: '1px solid var(--tnd-border)', padding: '10px 24px' }}>
           <div style={{ maxWidth: 1280, margin: '0 auto', display: 'flex', gap: 24, alignItems: 'center', flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.8rem', fontWeight: 700, color: '#16a34a' }}>
               ✓ Tienda verificada
@@ -477,13 +489,13 @@ export default function VendorStorePage() {
 
       {/* ── Sobre la tienda ── */}
       {activeCfg.showAbout !== false && activeCfg.aboutText && (
-        <div style={{ background: 'var(--tnd-surface)', borderBottom: '1px solid var(--tnd-border)', padding: '24px' }}>
+        <div style={{ ...sectionStyle('about'), background: 'var(--tnd-surface)', borderBottom: '1px solid var(--tnd-border)', padding: '24px' }}>
           <div style={{ maxWidth: 1280, margin: '0 auto', display: 'flex', gap: 24, alignItems: 'flex-start', flexWrap: 'wrap' }}>
             {activeCfg.aboutImage && (
               <img src={activeCfg.aboutImage} alt="" style={{ width: 120, height: 120, objectFit: 'cover', borderRadius: 12, flexShrink: 0 }} />
             )}
             <div style={{ flex: 1, minWidth: 200 }}>
-              <h2 style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--tnd-text-primary)', margin: '0 0 8px' }}>📖 Sobre la tienda</h2>
+              <h2 style={{ fontSize: '1rem', fontWeight: 800, color: activeCfg.sectionTitleColor || 'var(--tnd-text-primary)', margin: '0 0 8px' }}>Sobre la tienda</h2>
               <p style={{ fontSize: '0.9rem', color: 'var(--tnd-text-muted)', lineHeight: 1.65, margin: 0 }}>{activeCfg.aboutText}</p>
             </div>
           </div>
@@ -491,64 +503,33 @@ export default function VendorStorePage() {
       )}
 
       {/* ══ CONTENT ═══════════════════════════════════════════ */}
-      <div className="tnd-page" style={{ paddingTop: 32 }}>
+      <div style={{ display: 'contents' }}>
 
         {/* ══ MÁS VENDIDOS ══════════════════════════════════ */}
         {activeCfg.showMasVendidos !== false && products.length >= 2 && (
-          <div style={{ marginBottom: 32 }}>
+          <div className="tnd-page" style={{ ...sectionStyle('masVendidos'), width: '100%', paddingTop: 32, paddingBottom: 0 }}>
             <div className="tnd-section-head" style={{ marginBottom: 16 }}>
-              <h2 className="tnd-section-title">{activeCfg.masVendidosTitle ?? 'Productos más vendidos'}</h2>
+              <h2 className="tnd-section-title" style={{ color: activeCfg.sectionTitleColor }}>{recentProductsTitle(activeCfg.masVendidosTitle)}</h2>
             </div>
-            <div style={{ display: 'flex', gap: 12, overflowX: 'auto', paddingBottom: 8, scrollbarWidth: 'none', alignItems: 'flex-end' }}>
-              {products.slice(0, Math.min(4, products.length)).map((p, i) => {
-                const rankStyle = [
-                  { border: '2px solid #FFD700', shadow: '0 4px 20px rgba(255,215,0,0.35)', imgH: 100, crown: '👑' },
-                  { border: '2px solid #C0C0C0', shadow: '0 2px 12px rgba(192,192,192,0.3)', imgH: 86, crown: '🥈' },
-                  { border: '2px solid #CD7F32', shadow: '0 2px 10px rgba(205,127,50,0.3)', imgH: 78, crown: '🥉' },
-                  { border: `1.5px solid ${acc}40`, shadow: `0 2px 8px ${acc}14`,              imgH: 72, crown: ''  },
-                ][i] ?? { border: `1.5px solid ${acc}40`, shadow: `0 2px 8px ${acc}14`, imgH: 72, crown: '' };
-                return (
-                  <Link
-                    key={p.id}
-                    href={`/tienda/producto/${p.id}`}
-                    style={{
-                      minWidth: i === 0 ? 165 : 145, flex: '0 0 auto', borderRadius: 16,
-                      background: 'var(--tnd-surface)', border: rankStyle.border,
-                      textDecoration: 'none', overflow: 'hidden', position: 'relative', display: 'flex', flexDirection: 'column',
-                      boxShadow: rankStyle.shadow,
-                    }}
-                  >
-                    {/* Crown / rank icon */}
-                    {rankStyle.crown && (
-                      <div style={{ position: 'absolute', top: 6, right: 8, fontSize: i === 0 ? '1.2rem' : '1rem', zIndex: 2 }}>{rankStyle.crown}</div>
-                    )}
-                    {/* Rank number badge */}
-                    <div style={{
-                      position: 'absolute', top: 8, left: 8, zIndex: 2,
-                      width: 22, height: 22, borderRadius: '50%',
-                      background: i === 0 ? '#FFD700' : i === 1 ? '#C0C0C0' : i === 2 ? '#CD7F32' : '#94a3b8',
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      fontSize: '0.62rem', fontWeight: 900, color: i === 0 ? '#7a5c00' : '#fff',
-                    }}>#{i + 1}</div>
-                    {/* Image area */}
-                    <div style={{ height: rankStyle.imgH, background: `linear-gradient(135deg, var(--tnd-surface-2), var(--tnd-surface))`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: i === 0 ? '2.8rem' : '2.2rem', position: 'relative', overflow: 'hidden' }}>
-                      {p.image
-                        ? <img src={p.image} alt={p.name} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
-                        : p.emoji
-                      }
-                    </div>
-                    <div style={{ padding: '8px 10px 12px' }}>
-                      <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--tnd-text-primary)', marginBottom: 4, lineHeight: 1.3 }}>{p.name}</div>
-                      <div style={{ fontSize: '0.82rem', fontWeight: 900, color: acc }}>{gs(p.price)}</div>
-                    </div>
-                  </Link>
-                );
-              })}
+            <div className="tnd-store-recent">
+              {products.slice(0, 4).map(p => (
+                <Link key={p.id} href={`/tienda/producto/${p.id}`} className="tnd-store-recent-card">
+                  <div className="tnd-store-recent-image">
+                    {p.image ? <img src={p.image} alt={p.name} /> : <span>Sin imagen</span>}
+                  </div>
+                  <div className="tnd-store-recent-body">
+                    <span>{storeCategoryLabel(p.category, categoryLabels)}</span>
+                    <strong>{p.name}</strong>
+                    <b>{gs(p.price)}</b>
+                  </div>
+                </Link>
+              ))}
             </div>
           </div>
         )}
 
         {/* Category tabs — sticky */}
+        <div className="tnd-page" style={{ ...sectionStyle('categories'), width: '100%', paddingTop: 24, paddingBottom: 0 }}>
         <div className="tnd-cats-sticky">
           <div className="tnd-cats">
             {cats.map(c => (
@@ -558,20 +539,29 @@ export default function VendorStorePage() {
                 style={activeCat === c ? { background: acc, color: accText, borderColor: acc } : {}}
                 onClick={() => setActiveCat(c)}
               >
-                {c}
+                {c === 'Todos' ? c : storeCategoryLabel(c, categoryLabels)}
               </button>
             ))}
           </div>
         </div>
+        </div>
 
         {/* Products heading */}
+        <div id="store-products" className="tnd-page" style={{ ...sectionStyle('products'), width: '100%', paddingTop: 24 }}>
         <div className="tnd-section-head">
-          <h2 className="tnd-section-title">
+          <h2 className="tnd-section-title" style={{ color: activeCfg.sectionTitleColor }}>
             Productos <span style={{ color: 'var(--tnd-text-muted)', fontWeight: 500, fontSize: '0.9rem' }}>({visibleProducts.length} resultado{visibleProducts.length !== 1 ? 's' : ''})</span>
           </h2>
         </div>
 
-        {visibleProducts.length === 0 ? (
+        {productsLoading ? (
+          <div className="tnd-empty">Cargando productos...</div>
+        ) : productsError ? (
+          <div className="tnd-empty">
+            <div className="tnd-empty-title">No pudimos cargar los productos</div>
+            <button type="button" className="tnd-back" onClick={() => setProductsRetry(value => value + 1)}>Reintentar</button>
+          </div>
+        ) : visibleProducts.length === 0 ? (
           <div className="tnd-empty">
             <div className="tnd-empty-icon">📦</div>
             <div className="tnd-empty-title">Sin resultados</div>
@@ -584,9 +574,9 @@ export default function VendorStorePage() {
                 <div className="tnd-product-img" style={{ background: `linear-gradient(135deg, var(--tnd-surface-2), var(--tnd-surface))` }}>
                   {p.image
                     ? <img src={p.image} alt={p.name} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
-                    : p.emoji
+                    : <span className="tnd-store-image-placeholder">Sin imagen</span>
                   }
-                  {p.floorPrice < p.price * 0.92 && vendorBotEnabled && (
+                  {p.negotiable && p.floorPrice < p.price * 0.92 && vendorBotEnabled && (
                     <span className="tnd-negoable-badge">🤖 Negociable</span>
                   )}
                 </div>
@@ -608,7 +598,7 @@ export default function VendorStorePage() {
                     </div>
                   )}
                   <div className="tnd-product-price">{gs(p.price)}</div>
-                  <div className="tnd-product-floor">{p.category}</div>
+                  <div className="tnd-product-floor">{storeCategoryLabel(p.category, categoryLabels)}</div>
                   <div style={{ marginBottom: 10 }}>
                     {p.stock === 0
                       ? <span className="tnd-chip tnd-chip-out">Sin stock</span>
@@ -617,12 +607,13 @@ export default function VendorStorePage() {
                         : <span className="tnd-chip tnd-chip-stock">✓ En stock</span>
                     }
                   </div>
-                  <span className="tnd-product-action" style={{ background: acc, color: accText }}>Ver y ofertar</span>
+                  <span className="tnd-product-action" style={{ background: acc, color: accText, borderRadius: activeCfg.btnRadius }}>Ver producto</span>
                 </div>
               </Link>
             ))}
           </div>
         )}
+        </div>
       </div>
     </div>
   );

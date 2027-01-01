@@ -1,7 +1,10 @@
 'use client';
-import { useState, useEffect, type ReactNode } from 'react';
+import { useState, useEffect, useRef, type ReactNode } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabaseClient';
+import { loadStoreProducts, mergeStoreTemplate, recentProductsTitle, storeCategories, storeCategoryLabel, storeSectionOrder, STORE_SECTION_ORDER } from '@/app/tienda/storePresentation';
+import { gs } from '@/app/tienda/data';
+import type { DbProduct } from '@/types/market';
 
 /* ═══════════════════════════════════════════════════════════════
    TYPES
@@ -76,9 +79,9 @@ const DEFAULTS: StoreTemplateConfig = {
   storeSlug:        'mi-tienda',
   storeName:        'Mi Tienda',
   logoEmoji:        '🏪',
-  whatsapp:         '0981000000',
+  whatsapp:         '',
   heroTagline:      'Comprá, ofertá y negociá\nal mejor precio',
-  heroDescription:  'Encontrá los mejores productos con garantía y envío rápido. Hacé tu oferta — el Robot Negociador responde al instante.',
+  heroDescription:  'Encontrá productos seleccionados para vos.',
   heroGrad1:        '#0b1220',
   heroGrad2:        '#14213d',
   accentColor:      '#F5C518',
@@ -86,18 +89,16 @@ const DEFAULTS: StoreTemplateConfig = {
   statNum:          '0',
   statLabel:        'Productos',
   robotEnabled:     true,
-  categories:       ['Todos', 'Electrónica', 'Ropa', 'Hogar', 'Libros'],
-  showReviewsStrip: true,
+  categories:       ['Todos'],
+  showReviewsStrip: false,
   showStoreChip:    true,
   showHeroSearch:   true,
   showInfoBar:      true,
   showMasVendidos:  true,
   showStats:        true,
   showWhatsApp:     true,
-  reviewsCount:     '+127 clientes satisfechos',
-  reviewsAvatars:   ['👩', '👨', '👩🏽', '👨🏻'],
   heroSearchPlaceholder: 'Buscar productos...',
-  masVendidosTitle: '🔥 Productos más vendidos',
+  masVendidosTitle: 'Productos recientes',
   sectionOrder:      ['hero', 'infoBar', 'about', 'categories', 'masVendidos', 'products'],
   storeFont:         '',
   showAbout:         true,
@@ -141,15 +142,14 @@ const SECTION_LABELS: Record<string, string> = {
   infoBar:     'ℹ️ Barra de info',
   about:       '📖 Sobre la tienda',
   categories:  '🏷️ Categorías',
-  masVendidos: '🔥 Más vendidos',
+  masVendidos: 'Productos recientes',
   products:    '📦 Productos',
 };
-const DEFAULT_SECTION_ORDER = ['hero', 'infoBar', 'about', 'categories', 'masVendidos', 'products'];
-const DEFAULT_HERO_BLOCK_ORDER = ['header', 'description', 'reviews', 'search', 'stats'];
+const DEFAULT_SECTION_ORDER = STORE_SECTION_ORDER;
+const DEFAULT_HERO_BLOCK_ORDER = ['header', 'description', 'search', 'stats'];
 const HERO_BLOCK_LABELS: Record<string, string> = {
   header:      '🖼️ Logo + Nombre + Título',
   description: '📄 Descripción',
-  reviews:     '⭐ Strip de reseñas',
   search:      '🔍 Buscador',
   stats:       '📊 Stats + Robot + WhatsApp',
 };
@@ -157,13 +157,14 @@ const HERO_BLOCK_LABELS: Record<string, string> = {
 /* ═══════════════════════════════════════════════════════════════
    MINI PREVIEW — renders a scaled-down version of Template 1
    ═══════════════════════════════════════════════════════════════ */
-function MiniPreview({ cfg }: { cfg: StoreTemplateConfig }) {
+function MiniPreview({ cfg, products, categoryLabels, productsLoading, productsError, verified }: {
+  cfg: StoreTemplateConfig; products: DbProduct[]; categoryLabels: Record<string, string>;
+  productsLoading: boolean; productsError: boolean; verified: boolean;
+}) {
   const acc         = cfg.accentColor;
   const grad        = `linear-gradient(135deg, ${cfg.heroGrad1} 0%, ${cfg.heroGrad2} 100%)`;
-  const avatars     = cfg.reviewsAvatars ?? ['👩','👨','👩🏽','👨🏻'];
-  const reviewsText = cfg.reviewsCount ?? '+127 clientes satisfechos';
   const searchPH    = cfg.heroSearchPlaceholder || 'Buscar productos...';
-  const masVTitle   = cfg.masVendidosTitle || '🔥 Más vendidos';
+  const masVTitle   = recentProductsTitle(cfg.masVendidosTitle);
   const titleSz     = (cfg.heroTitleFontSize ?? 28) / 2.5;
   const titleClr    = cfg.heroTitleColor ?? '#ffffff';
   const descSz      = (cfg.heroDescFontSize ?? 14) / 1.85;
@@ -171,7 +172,7 @@ function MiniPreview({ cfg }: { cfg: StoreTemplateConfig }) {
   const secTitleClr = cfg.sectionTitleColor ?? '#0f172a';
   const radius      = Math.max(2, (cfg.btnRadius ?? 8) / 1.6);
   const bodyBg      = cfg.bodyBg ?? '#f8fafc';
-  const order       = cfg.sectionOrder ?? DEFAULT_SECTION_ORDER;
+  const order       = storeSectionOrder(cfg.sectionOrder);
   const fontCss     = FONT_OPTIONS.find(f => f.value === (cfg.storeFont ?? ''))?.css ?? 'system-ui,sans-serif';
 
   /* ── Section elements ── */
@@ -204,21 +205,6 @@ function MiniPreview({ cfg }: { cfg: StoreTemplateConfig }) {
     description: (
       <div style={{ textAlign: (hba['description'] ?? 'left') as 'left' | 'center' | 'right', fontSize: descSz, color: descClr, marginBottom: 7, lineHeight: 1.45 }}>{cfg.heroDescription}</div>
     ),
-    reviews: cfg.showReviewsStrip !== false ? (
-      <div style={{ ...hAlign('reviews'), marginBottom: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <div style={{ display: 'flex' }}>
-            {avatars.slice(0, 4).map((av, i) => (
-              <div key={i} style={{ width: 14, height: 14, borderRadius: '50%', background: `${acc}28`, border: `1px solid ${acc}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 7, marginLeft: i > 0 ? -4 : 0, position: 'relative', zIndex: 4 - i }}>{av}</div>
-            ))}
-          </div>
-          <div>
-            <div style={{ display: 'flex', gap: 0.5 }}>{'★★★★★'.split('').map((s, i) => <span key={i} style={{ color: acc, fontSize: 5.5 }}>{s}</span>)}</div>
-            <div style={{ fontSize: 5.5, color: descClr }}>{reviewsText}</div>
-          </div>
-        </div>
-      </div>
-    ) : null,
     search: cfg.showHeroSearch !== false ? (
       <div style={{ ...hAlign('search'), marginBottom: 10 }}>
         <div style={{ display: 'flex', gap: 4, width: '100%' }}>
@@ -234,12 +220,11 @@ function MiniPreview({ cfg }: { cfg: StoreTemplateConfig }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
           {cfg.showStats !== false && (
             <>
-              <div><div style={{ fontSize: 11, fontWeight: 900, color: acc }}>{cfg.statNum}</div><div style={{ fontSize: 6.5, color: descClr }}>{cfg.statLabel}</div></div>
-              <div><div style={{ fontSize: 11, fontWeight: 900, color: acc }}>⭐ 4.8</div><div style={{ fontSize: 6.5, color: descClr }}>Calificación</div></div>
+              <div><div style={{ fontSize: 11, fontWeight: 900, color: acc }}>{productsLoading ? '…' : productsError ? '—' : products.length}</div><div style={{ fontSize: 6.5, color: descClr }}>Productos</div></div>
               {cfg.robotEnabled && <div><div style={{ fontSize: 11 }}>🤖</div><div style={{ fontSize: 6.5, color: descClr }}>{cfg.robotLabel ?? 'Robot'}</div></div>}
             </>
           )}
-          {cfg.showWhatsApp !== false && (
+          {cfg.showWhatsApp !== false && cfg.whatsapp.replace(/\D/g, '').replace(/^0/, '').length >= 9 && (
             <div style={{ marginLeft: 'auto', background: '#25D366', color: '#fff', borderRadius: radius, padding: '3px 7px', fontSize: 7, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 3 }}>
               <span>📱</span> WhatsApp
             </div>
@@ -255,36 +240,30 @@ function MiniPreview({ cfg }: { cfg: StoreTemplateConfig }) {
     </div>
   );
 
-  const infoBarEl = cfg.showInfoBar !== false ? (
-    <div style={{ background: '#fff', borderBottom: '1px solid #e2e8f0', padding: '4px 10px', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-      <span style={{ fontSize: 6, color: '#64748b' }}>🕐 08:00–18:00</span>
-      <span style={{ fontSize: 6, color: '#64748b' }}>📍 Asunción</span>
-      <span style={{ fontSize: 6, fontWeight: 700, color: '#16a34a' }}>✓ Verificada</span>
-      <span style={{ fontSize: 6, fontWeight: 700, color: '#16a34a', display: 'flex', alignItems: 'center', gap: 2 }}>
-        <span style={{ width: 5, height: 5, borderRadius: '50%', background: '#16a34a', display: 'inline-block' }} />Abierto
-      </span>
+  const infoBarEl = cfg.showInfoBar !== false && verified ? (
+    <div style={{ background: '#fff', borderBottom: '1px solid #e2e8f0', padding: '4px 10px' }}>
+      <span style={{ fontSize: 6, fontWeight: 700, color: '#16a34a' }}>✓ Tienda verificada</span>
     </div>
   ) : null;
 
   const catsEl = (
     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', padding: '8px 10px 4px', background: bodyBg }}>
-      {cfg.categories.map((c, i) => (
-        <div key={c} style={{ padding: '2px 8px', borderRadius: radius * 2, fontSize: 7, fontWeight: 600, background: i === 0 ? acc : '#fff', color: i === 0 ? cfg.accentText : '#475569', border: '1px solid', borderColor: i === 0 ? acc : '#e2e8f0' }}>{c}</div>
+      {['Todos', ...storeCategories(products, categoryLabels).filter(category => category !== 'Todos')].map((c, i) => (
+        <div key={c} style={{ padding: '2px 8px', borderRadius: radius * 2, fontSize: 7, fontWeight: 600, background: i === 0 ? acc : '#fff', color: i === 0 ? cfg.accentText : '#475569', border: '1px solid', borderColor: i === 0 ? acc : '#e2e8f0' }}>{c === 'Todos' ? c : storeCategoryLabel(c, categoryLabels)}</div>
       ))}
     </div>
   );
 
-  const masVendidosEl = cfg.showMasVendidos !== false ? (
+  const masVendidosEl = cfg.showMasVendidos !== false && products.length >= 2 ? (
     <div style={{ padding: '6px 10px', background: bodyBg }}>
       <div style={{ fontSize: 8.5, fontWeight: 800, color: secTitleClr, marginBottom: 5 }}>{masVTitle}</div>
       <div style={{ display: 'flex', gap: 5 }}>
-        {[{ e: '📱', rank: '#1', b: '#FFD700', t: '#7a5c00' }, { e: '🎧', rank: '#2', b: '#C0C0C0', t: '#fff' }, { e: '💻', rank: '#3', b: '#CD7F32', t: '#fff' }].map((item, i) => (
-          <div key={i} style={{ flex: 1, background: '#fff', border: `1px solid ${acc}44`, borderRadius: radius, overflow: 'hidden', position: 'relative' }}>
-            <div style={{ position: 'absolute', top: 3, left: 3, width: 14, height: 14, borderRadius: '50%', background: item.b, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 5.5, fontWeight: 900, color: item.t }}>{item.rank}</div>
-            <div style={{ height: 30, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14 }}>{item.e}</div>
+        {products.slice(0, 4).map(item => (
+          <div key={item.id} style={{ flex: 1, minWidth: 0, background: '#fff', border: '1px solid #e2e8f0', borderRadius: radius, overflow: 'hidden' }}>
+            <div style={{ height: 40, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 6, background: '#f1f5f9' }}>{item.image ? <img src={item.image} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : 'Sin imagen'}</div>
             <div style={{ padding: '3px 4px 4px' }}>
-              <div style={{ height: 4, background: '#e2e8f0', borderRadius: 2, marginBottom: 2 }} />
-              <div style={{ fontSize: 6.5, fontWeight: 800, color: acc }}>Gs. X.XXX</div>
+              <div style={{ fontSize: 6, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{item.name}</div>
+              <div style={{ fontSize: 6.5, fontWeight: 800, color: acc }}>{gs(item.price)}</div>
             </div>
           </div>
         ))}
@@ -296,16 +275,16 @@ function MiniPreview({ cfg }: { cfg: StoreTemplateConfig }) {
     <div style={{ padding: '6px 10px 10px', background: bodyBg }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
         <span style={{ fontSize: 8.5, fontWeight: 800, color: secTitleClr }}>Productos</span>
-        <span style={{ fontSize: 7, color: '#64748b' }}>3 resultados</span>
+        <span style={{ fontSize: 7, color: '#64748b' }}>{productsLoading ? 'Cargando...' : productsError ? 'Error al cargar' : `${products.length} resultados`}</span>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
-        {['📱', '🎧', '💻'].map((e, i) => (
-          <div key={i} style={{ background: '#fff', borderRadius: radius, border: '1px solid #e2e8f0', overflow: 'hidden' }}>
-            <div style={{ height: 34, background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16 }}>{e}</div>
+        {products.slice(0, 6).map(p => (
+          <div key={p.id} style={{ background: '#fff', borderRadius: radius, border: '1px solid #e2e8f0', overflow: 'hidden', minWidth: 0 }}>
+            <div style={{ height: 42, background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 6 }}>{p.image ? <img src={p.image} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : 'Sin imagen'}</div>
             <div style={{ padding: '4px 5px' }}>
-              <div style={{ height: 4, background: '#e2e8f0', borderRadius: 2, marginBottom: 2 }} />
-              <div style={{ fontSize: 7, fontWeight: 800, color: acc, marginBottom: 3 }}>Gs. X.XXX.XXX</div>
-              <div style={{ background: acc, color: cfg.accentText, borderRadius: Math.max(2, radius / 1.5), textAlign: 'center', fontSize: 6.5, fontWeight: 700, padding: '2px 0' }}>Ver y ofertar</div>
+              <div style={{ fontSize: 6, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{p.name}</div>
+              <div style={{ fontSize: 7, fontWeight: 800, color: acc, marginBottom: 3 }}>{gs(p.price)}</div>
+              <div style={{ background: acc, color: cfg.accentText, borderRadius: Math.max(2, radius / 1.5), textAlign: 'center', fontSize: 6.5, fontWeight: 700, padding: '2px 0' }}>Ver producto</div>
             </div>
           </div>
         ))}
@@ -414,52 +393,88 @@ function Toggle({ enabled, onToggle, label }: { enabled: boolean; onToggle: () =
 export default function PlantillasPage() {
   const [cfg, setCfg]         = useState<StoreTemplateConfig>(DEFAULTS);
   const [saved, setSaved]     = useState(false);
-  const [catInput, setCatInput] = useState('');
+  const [vendorId, setVendorId] = useState('');
+  const [loadingConfig, setLoadingConfig] = useState(true);
+  const [configError, setConfigError] = useState('');
+  const [loadRetry, setLoadRetry] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [products, setProducts] = useState<DbProduct[]>([]);
+  const [categoryLabels, setCategoryLabels] = useState<Record<string, string>>({});
+  const [productsLoading, setProductsLoading] = useState(true);
+  const [productsError, setProductsError] = useState(false);
+  const [productsRetry, setProductsRetry] = useState(0);
+  const [verified, setVerified] = useState(false);
   const [view, setView]       = useState<'gallery' | 'editor'>('editor');
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [heroDragIdx, setHeroDragIdx] = useState<number | null>(null);
+  const dirtyKeys = useRef(new Set<keyof StoreTemplateConfig>());
+  const editVersion = useRef(0);
 
-  /* Load config — Supabase first (persists cross-device), localStorage as fallback */
   useEffect(() => {
+    let active = true;
     const load = async () => {
-      const applyOrder = (parsed: StoreTemplateConfig) => {
-        const order: string[] = parsed.sectionOrder ?? [...DEFAULT_SECTION_ORDER];
-        if (!order.includes('about')) {
-          const idx = order.indexOf('infoBar');
-          order.splice(idx >= 0 ? idx + 1 : 2, 0, 'about');
-          parsed.sectionOrder = order;
-        }
-        return parsed;
-      };
-      // 1. Try Supabase (source of truth)
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const { data } = await supabase
-          .from('store_configs').select('config').eq('vendor_id', user.id).single();
-        if (data?.config) {
-          setCfg(applyOrder(data.config as StoreTemplateConfig));
-          return;
-        }
-      }
-      // 2. Fallback to localStorage — auto-sync to Supabase so client store page gets real data
+      setLoadingConfig(true);
+      setConfigError('');
       try {
-        const raw = localStorage.getItem('tukimarket_template_mi-tienda');
-        if (raw) {
-          const parsed = applyOrder(JSON.parse(raw));
-          setCfg(parsed);
-          if (user) {
-            const cfgForDb = { ...parsed, storeSlug: user.id };
-            supabase.from('store_configs').upsert({
-              vendor_id: user.id,
-              config: cfgForDb,
-              updated_at: new Date().toISOString(),
-            });
-          }
-        }
-      } catch { /* ignore */ }
+        const { data: { user }, error: authError } = await supabase.auth.getUser();
+        if (authError || !user) throw new Error('Iniciá sesión para configurar tu tienda.');
+        const { data, error } = await supabase.from('store_configs').select('config').eq('vendor_id', user.id).maybeSingle();
+        if (error) throw new Error(`No se pudo cargar la configuración: ${error.message}`);
+        if (!active) return;
+        const stored = (data?.config ?? {}) as Partial<StoreTemplateConfig>;
+        dirtyKeys.current.clear();
+        setCfg({
+          ...DEFAULTS, ...stored, storeSlug: user.id, sectionOrder: storeSectionOrder(stored.sectionOrder),
+          masVendidosTitle: recentProductsTitle(stored.masVendidosTitle),
+          heroBlockOrder: (stored.heroBlockOrder ?? DEFAULT_HERO_BLOCK_ORDER).filter(id => id !== 'reviews'),
+        });
+        setVendorId(user.id);
+      } catch (error) {
+        if (active) setConfigError(error instanceof Error ? error.message : 'No se pudo cargar la configuración.');
+      } finally {
+        if (active) setLoadingConfig(false);
+      }
     };
     load();
-  }, []);
+    return () => { active = false; };
+  }, [loadRetry]);
+
+  useEffect(() => {
+    if (!vendorId) return;
+    const controller = new AbortController();
+    setProductsLoading(true);
+    setProductsError(false);
+    loadStoreProducts(vendorId, controller.signal).then(result => {
+      if (!controller.signal.aborted) {
+        setProducts(result.products);
+        setCategoryLabels(result.categoryLabels);
+      }
+    }).catch(error => {
+      if (!controller.signal.aborted) {
+        console.error('Error al cargar productos de la tienda:', error);
+        setProductsError(true);
+      }
+    }).finally(() => {
+      if (!controller.signal.aborted) setProductsLoading(false);
+    });
+    return () => controller.abort();
+  }, [vendorId, productsRetry]);
+
+  useEffect(() => {
+    if (!vendorId) return;
+    const controller = new AbortController();
+    setVerified(false);
+    fetch(`/api/tienda/vendor-verification?vendor_id=${encodeURIComponent(vendorId)}`, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error('No se pudo consultar la verificación.');
+        const data = await response.json();
+        if (!controller.signal.aborted) setVerified(data.blocked === false);
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) console.error('Error al consultar la verificación de la tienda:', error);
+      });
+    return () => controller.abort();
+  }, [vendorId]);
 
   useEffect(() => {
     const font = FONT_OPTIONS.find(f => f.value === (cfg.storeFont ?? ''));
@@ -476,45 +491,59 @@ export default function PlantillasPage() {
   }, [cfg.storeFont]);
 
   function update<K extends keyof StoreTemplateConfig>(key: K, value: StoreTemplateConfig[K]) {
+    dirtyKeys.current.add(key);
+    editVersion.current += 1;
     setCfg(prev => ({ ...prev, [key]: value }));
   }
 
   function applyPalette(p: typeof PALETTES[0]) {
+    (['heroGrad1', 'heroGrad2', 'accentColor', 'accentText'] as const).forEach(key => dirtyKeys.current.add(key));
+    editVersion.current += 1;
     setCfg(prev => ({ ...prev, heroGrad1: p.grad1, heroGrad2: p.grad2, accentColor: p.accent, accentText: p.text }));
   }
 
-  function addCategory() {
-    const v = catInput.trim();
-    if (!v || cfg.categories.includes(v)) { setCatInput(''); return; }
-    setCfg(prev => ({ ...prev, categories: [...prev.categories, v] }));
-    setCatInput('');
-  }
-
-  function removeCategory(cat: string) {
-    setCfg(prev => ({ ...prev, categories: prev.categories.filter(c => c !== cat) }));
-  }
-
   async function handleSave() {
+    if (!vendorId || saving) return;
+    setSaving(true);
+    const dirtyAtStart = new Set(dirtyKeys.current);
+    const versionAtStart = editVersion.current;
     try {
-      localStorage.setItem('tukimarket_template_mi-tienda', JSON.stringify(cfg));
-      localStorage.setItem(`tukimarket_config_${cfg.storeSlug}`, JSON.stringify(cfg));
-      // Save to Supabase so visitors can load vendor store branding by UUID
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const cfgForDb = { ...cfg, storeSlug: user.id };
-        const { error } = await supabase.from('store_configs').upsert({
-          vendor_id: user.id,
-          config: cfgForDb,
-          updated_at: new Date().toISOString(),
-        });
-        if (error) { alert('Error al guardar en la nube: ' + error.message); return; }
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || user?.id !== vendorId) throw new Error('La sesión cambió. Volvé a iniciar sesión antes de guardar.');
+      const { data, error: loadError } = await supabase.from('store_configs').select('config').eq('vendor_id', vendorId).maybeSingle();
+      if (loadError) throw new Error(`No se pudo recuperar la configuración actual: ${loadError.message}`);
+      const templateKeys: (keyof StoreTemplateConfig)[] = [
+        ...Object.keys(DEFAULTS) as (keyof StoreTemplateConfig)[],
+        'logoImage', 'heroCoverImage', 'aboutText', 'aboutImage', 'heroBlockOrder', 'heroBlockAlignment',
+        'sectionAlignment', 'seoTitle', 'seoDescription', 'seoKeywords',
+      ];
+      const current = (data?.config ?? {}) as Record<string, unknown>;
+      const keysToSave = templateKeys.filter(key => dirtyAtStart.has(key) || !Object.prototype.hasOwnProperty.call(current, key));
+      const cfgForDb = { ...mergeStoreTemplate(current, cfg, keysToSave), storeSlug: vendorId };
+      const { error } = await supabase.from('store_configs').upsert({
+        vendor_id: vendorId,
+        config: cfgForDb,
+        updated_at: new Date().toISOString(),
+      });
+      if (error) throw new Error(`Error al guardar en la nube: ${error.message}`);
+      if (editVersion.current === versionAtStart) keysToSave.forEach(key => dirtyKeys.current.delete(key));
+      try {
+        localStorage.setItem('tukimarket_template_mi-tienda', JSON.stringify(cfgForDb));
+        localStorage.setItem(`tukimarket_config_${vendorId}`, JSON.stringify(cfgForDb));
+      } catch {
+        alert('La tienda se guardó en la nube, pero no se pudo actualizar la copia local.');
+      }
+      if (editVersion.current === versionAtStart) {
+        setSaved(true);
+        setTimeout(() => setSaved(false), 2500);
+      } else {
+        alert('Se guardaron los cambios anteriores. Guardá nuevamente las ediciones más recientes.');
       }
     } catch (e) {
-      alert('Error al guardar: ' + (e as Error).message);
-      return;
+      alert('Error al guardar: ' + (e instanceof Error ? e.message : 'Error desconocido'));
+    } finally {
+      setSaving(false);
     }
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
   }
 
   function moveHeroBlock(idx: number, dir: -1 | 1) {
@@ -524,11 +553,23 @@ export default function PlantillasPage() {
     [order[idx], order[newIdx]] = [order[newIdx], order[idx]];
     update('heroBlockOrder', order);
   }
+  function moveSection(idx: number, dir: -1 | 1) {
+    const order = storeSectionOrder(cfg.sectionOrder);
+    const next = idx + dir;
+    if (next < 0 || next >= order.length) return;
+    [order[idx], order[next]] = [order[next], order[idx]];
+    update('sectionOrder', order);
+  }
   function setHeroBlockAlign(id: string, align: 'left' | 'center' | 'right') {
     update('heroBlockAlignment', { ...(cfg.heroBlockAlignment ?? {}), [id]: align });
   }
 
-  const storeUrl = `/tienda/${cfg.storeSlug}`;
+  const storeUrl = `/tienda/${vendorId}`;
+  const shareUrl = typeof window !== 'undefined' ? `${window.location.origin}${storeUrl}` : storeUrl;
+  const previewProps = { cfg, products, categoryLabels, productsLoading, productsError, verified };
+
+  if (loadingConfig) return <div>Cargando la configuración de tu tienda...</div>;
+  if (configError) return <div role="alert">{configError} <button type="button" className="vnd-btn vnd-btn-secondary" onClick={() => setLoadRetry(value => value + 1)}>Reintentar</button></div>;
 
   /* ══ GALLERY VIEW ══════════════════════════════════════════ */
   if (view === 'gallery') {
@@ -553,12 +594,12 @@ export default function PlantillasPage() {
 
             {/* Preview thumbnail */}
             <div style={{ padding: '14px 14px 0' }}>
-              <MiniPreview cfg={cfg} />
+              <MiniPreview {...previewProps} />
             </div>
 
             {/* Feature pills */}
             <div style={{ padding: '12px 18px 0', display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {['Hero', 'Buscador', 'Categorías', 'Grilla', '🔥 Más vendidos', 'WhatsApp'].map(f => (
+              {['Portada', 'Buscador', 'Categorías', 'Productos recientes', 'WhatsApp'].map(f => (
                 <span key={f} style={{ background: 'var(--vnd-bg)', border: '1px solid var(--vnd-border)', borderRadius: 20, fontSize: '0.68rem', fontWeight: 600, color: 'var(--vnd-text)', padding: '2px 9px' }}>{f}</span>
               ))}
             </div>
@@ -620,8 +661,8 @@ export default function PlantillasPage() {
           <a href={storeUrl} target="_blank" rel="noreferrer" className="vnd-btn vnd-btn-secondary" style={{ textDecoration: 'none' }}>
             👁️ Ver mi tienda →
           </a>
-          <button className="vnd-btn vnd-btn-primary" onClick={handleSave} disabled={saved}>
-            {saved ? '✅ Guardado' : '💾 Guardar cambios'}
+          <button className="vnd-btn vnd-btn-primary" onClick={handleSave} disabled={saved || saving}>
+            {saving ? 'Guardando...' : saved ? '✅ Guardado' : '💾 Guardar cambios'}
           </button>
         </div>
       </div>
@@ -630,12 +671,12 @@ export default function PlantillasPage() {
         <div style={{ background: '#16a34a22', border: '1px solid #4ade80', borderRadius: 10, padding: '10px 16px', marginBottom: 16, color: '#4ade80', fontSize: '0.85rem' }}>
           ✅ Cambios guardados. Compartí este link con tus clientes:
           <a href={storeUrl} target="_blank" rel="noreferrer" style={{ color: '#4ade80', fontWeight: 700, marginLeft: 8 }}>
-            tukitask.vercel.app{storeUrl}
+            {shareUrl}
           </a>
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '380px 1fr', gap: 24, alignItems: 'start' }}>
+      <div className="vnd-store-editor-layout">
 
         {/* ══ LEFT: EDITOR ══════════════════════════════════════ */}
         <div>
@@ -686,17 +727,8 @@ export default function PlantillasPage() {
             <Field label="WhatsApp">
               <input className="vnd-input" value={cfg.whatsapp} onChange={e => update('whatsapp', e.target.value)} placeholder="0981000000" maxLength={20} />
             </Field>
-            <Field label="Slug (URL de tu tienda)" hint="Solo letras minúsculas, números y guiones">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: '0.8rem', color: 'var(--vnd-text-muted)', whiteSpace: 'nowrap' }}>tukitask.vercel.app/tienda/</span>
-                <input
-                  className="vnd-input"
-                  value={cfg.storeSlug}
-                  onChange={e => update('storeSlug', e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
-                  maxLength={30}
-                  style={{ flex: 1 }}
-                />
-              </div>
+            <Field label="Enlace público" hint="Este enlace identifica tu tienda y funciona en otros dispositivos.">
+              <span style={{ fontSize: '0.8rem', wordBreak: 'break-all' }}>{shareUrl}</span>
             </Field>
           </Section>
 
@@ -804,14 +836,7 @@ export default function PlantillasPage() {
                 </label>
               </div>
             </Field>
-            <div className="vnd-form-grid">
-              <Field label="Estadística (número)">
-                <input className="vnd-input" value={cfg.statNum} onChange={e => update('statNum', e.target.value)} maxLength={8} />
-              </Field>
-              <Field label="Etiqueta">
-                <input className="vnd-input" value={cfg.statLabel} onChange={e => update('statLabel', e.target.value)} maxLength={20} />
-              </Field>
-            </div>
+            <p style={{ fontSize: '0.76rem', color: 'var(--vnd-text-muted)', margin: 0 }}>La cantidad de productos se calcula automáticamente a partir de los publicados.</p>
 
             {/* Robot toggle */}
             <Toggle
@@ -883,6 +908,8 @@ export default function PlantillasPage() {
                     <span style={{ color: 'var(--vnd-text-muted)', fontSize: '1rem', lineHeight: 1, flexShrink: 0 }}>⠿</span>
                     <span style={{ fontSize: '0.78rem', color: 'var(--vnd-text)', flex: 1 }}>{SECTION_LABELS[id]}</span>
                     <span style={{ fontSize: '0.62rem', fontWeight: 700, color: 'var(--vnd-text-muted)', background: 'var(--vnd-bg-elevated)', borderRadius: 5, padding: '1px 5px', flexShrink: 0 }}>#{idx + 1}</span>
+                    <button type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" aria-label={`Subir ${SECTION_LABELS[id]}`} disabled={idx === 0} onClick={() => moveSection(idx, -1)}>↑</button>
+                    <button type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" aria-label={`Bajar ${SECTION_LABELS[id]}`} disabled={idx === storeSectionOrder(cfg.sectionOrder).length - 1} onClick={() => moveSection(idx, 1)}>↓</button>
                   </div>
                 );
               })}
@@ -890,24 +917,14 @@ export default function PlantillasPage() {
 
             <div style={{ height: 1, background: 'var(--vnd-border)' }} />
 
-            <Toggle enabled={cfg.showReviewsStrip !== false} onToggle={() => update('showReviewsStrip', cfg.showReviewsStrip === false)} label="⭐ Strip de reseñas en portada" />
-            <div style={{ opacity: cfg.showReviewsStrip === false ? 0.45 : 1, pointerEvents: cfg.showReviewsStrip === false ? 'none' : 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <Field label="Avatares de clientes" hint="Emojis separados por coma">
-                <input className="vnd-input" value={(cfg.reviewsAvatars ?? ['👩','👨','👩🏽','👨🏻']).join(', ')} onChange={e => update('reviewsAvatars', e.target.value.split(',').map(s => s.trim()).filter(Boolean))} placeholder="👩, 👨, 👩🏽, 👨🏻" maxLength={40} />
-              </Field>
-              <Field label="Texto de satisfacción">
-                <input className="vnd-input" value={cfg.reviewsCount ?? ''} onChange={e => update('reviewsCount', e.target.value)} placeholder="+127 clientes satisfechos" maxLength={50} />
-              </Field>
-            </div>
-
             <Toggle enabled={cfg.showHeroSearch !== false} onToggle={() => update('showHeroSearch', cfg.showHeroSearch === false)} label="🔍 Buscador en portada" />
             <Toggle enabled={cfg.showStats !== false} onToggle={() => update('showStats', cfg.showStats === false)} label="📊 Estadísticas en portada" />
             <Toggle enabled={cfg.showWhatsApp !== false} onToggle={() => update('showWhatsApp', cfg.showWhatsApp === false)} label="💬 Botón WhatsApp" />
-            <Toggle enabled={cfg.showInfoBar !== false} onToggle={() => update('showInfoBar', cfg.showInfoBar === false)} label="ℹ️ Barra de info (horario y dirección)" />
-            <Toggle enabled={cfg.showMasVendidos !== false} onToggle={() => update('showMasVendidos', cfg.showMasVendidos === false)} label="🔥 Sección de más vendidos" />
+            <Toggle enabled={cfg.showInfoBar !== false} onToggle={() => update('showInfoBar', cfg.showInfoBar === false)} label="Mostrar verificación cuando corresponda" />
+            <Toggle enabled={cfg.showMasVendidos !== false} onToggle={() => update('showMasVendidos', cfg.showMasVendidos === false)} label="Sección de productos recientes" />
             <div style={{ opacity: cfg.showMasVendidos === false ? 0.45 : 1, pointerEvents: cfg.showMasVendidos === false ? 'none' : 'auto' }}>
-              <Field label="Título de más vendidos">
-                <input className="vnd-input" value={cfg.masVendidosTitle ?? ''} onChange={e => update('masVendidosTitle', e.target.value)} placeholder="🔥 Productos más vendidos" maxLength={40} />
+              <Field label="Título de productos recientes" hint="Se muestran los productos publicados más recientemente, no un ranking de ventas.">
+                <input className="vnd-input" value={cfg.masVendidosTitle ?? ''} onChange={e => update('masVendidosTitle', e.target.value)} placeholder="Productos recientes" maxLength={40} />
               </Field>
             </div>
             <Toggle enabled={cfg.showBreadcrumb !== false} onToggle={() => update('showBreadcrumb', cfg.showBreadcrumb === false)} label="🗺️ Miga de pan (Catálogo › Mi Tienda)" />
@@ -1056,43 +1073,10 @@ export default function PlantillasPage() {
           </Section>
 
           {/* Categories */}
-          <Section title="🏷️ Categorías / Filtros">
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {cfg.categories.map(c => (
-                <div key={c} style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'var(--vnd-bg-elevated)', border: '1px solid var(--vnd-border)', borderRadius: 20, padding: '3px 10px' }}>
-                  <span style={{ fontSize: '0.78rem', color: 'var(--vnd-text)' }}>{c}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeCategory(c)}
-                    style={{ background: 'none', border: 'none', color: 'var(--vnd-text-muted)', cursor: 'pointer', fontSize: '0.9rem', padding: 0, lineHeight: 1 }}
-                  >×</button>
-                </div>
-              ))}
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input
-                className="vnd-input"
-                placeholder="Nueva categoría..."
-                value={catInput}
-                onChange={e => setCatInput(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && addCategory()}
-                style={{ flex: 1 }}
-              />
-              <button type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" onClick={addCategory}>+ Agregar</button>
-            </div>
-          </Section>
-
-          {/* SEO */}
-          <Section title="🔍 SEO">
-            <Field label="Meta título" hint="Título en Google (máx 60 caracteres)">
-              <input className="vnd-input" value={cfg.seoTitle ?? ''} onChange={e => update('seoTitle', e.target.value)} placeholder={`${cfg.storeName} – TukiTask`} maxLength={60} />
-            </Field>
-            <Field label="Meta descripción" hint="Descripción en resultados de búsqueda (máx 160 caracteres)">
-              <textarea className="vnd-input" value={cfg.seoDescription ?? ''} onChange={e => update('seoDescription', e.target.value)} rows={3} style={{ resize: 'vertical', fontFamily: 'inherit' }} maxLength={160} />
-            </Field>
-            <Field label="Palabras clave" hint="Separadas por coma">
-              <input className="vnd-input" value={cfg.seoKeywords ?? ''} onChange={e => update('seoKeywords', e.target.value)} placeholder="electrónica, computadoras, Paraguay" maxLength={120} />
-            </Field>
+          <Section title="Categorías de tu tienda">
+            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--vnd-text-muted)' }}>Los filtros se generan automáticamente a partir de tus productos publicados. Cambiá la categoría desde la edición del producto.</p>
+            {productsError ? <button type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" onClick={() => setProductsRetry(value => value + 1)}>Reintentar carga de productos</button>
+              : <span style={{ fontSize: '0.8rem' }}>{productsLoading ? 'Cargando categorías...' : storeCategories(products, categoryLabels).map(category => storeCategoryLabel(category, categoryLabels)).join(' · ') || 'Todavía no hay productos publicados.'}</span>}
           </Section>
 
         </div>
@@ -1102,13 +1086,13 @@ export default function PlantillasPage() {
           <div style={{ marginBottom: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--vnd-text-muted)' }}>Vista previa en tiempo real</span>
             <a href={storeUrl} target="_blank" rel="noreferrer" style={{ fontSize: '0.78rem', color: 'var(--vnd-accent)', fontWeight: 600, textDecoration: 'none' }}>
-              Abrir tamaño real ↗
+              Abrir tienda guardada ↗
             </a>
           </div>
 
           {/* Preview card */}
           <div style={{ background: 'var(--vnd-bg-elevated)', borderRadius: 16, padding: 16, border: '1px solid var(--vnd-border)' }}>
-            <MiniPreview cfg={cfg} />
+            <MiniPreview {...previewProps} />
           </div>
 
           {/* Share section */}
@@ -1118,12 +1102,19 @@ export default function PlantillasPage() {
             </div>
             <div className="vnd-card-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ background: 'var(--vnd-bg-elevated)', border: '1px solid var(--vnd-border)', borderRadius: 8, padding: '10px 12px', fontFamily: 'monospace', fontSize: '0.8rem', color: 'var(--vnd-text-muted)', wordBreak: 'break-all' }}>
-                https://tukitask.vercel.app{storeUrl}
+                {shareUrl}
               </div>
               <button
                 type="button"
                 className="vnd-btn vnd-btn-secondary vnd-btn-sm"
-                onClick={() => navigator.clipboard?.writeText(`https://tukitask.vercel.app${storeUrl}`).catch(() => {})}
+                onClick={async () => {
+                  try {
+                    if (!navigator.clipboard) throw new Error('Portapapeles no disponible');
+                    await navigator.clipboard.writeText(shareUrl);
+                  } catch {
+                    alert('No se pudo copiar el enlace. Podés seleccionarlo y copiarlo manualmente.');
+                  }
+                }}
                 style={{ alignSelf: 'flex-start' }}
               >
                 📋 Copiar link
