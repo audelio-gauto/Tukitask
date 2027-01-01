@@ -1,10 +1,10 @@
 type DraftEntry = { key: string; value?: unknown; unset?: boolean };
 
 const numberKeys = new Set(['heroTitleFontSize', 'heroDescFontSize', 'btnRadius']);
-const booleanKeys = new Set(['robotEnabled', 'showReviewsStrip', 'showHeroSearch', 'showInfoBar', 'showMasVendidos', 'showStats', 'showWhatsApp', 'showBreadcrumb', 'showAbout', 'showStoreChip']);
-const arrayKeys = new Set(['categories', 'reviewsAvatars', 'sectionOrder', 'heroBlockOrder']);
+const booleanKeys = new Set(['robotEnabled', 'showReviewsStrip', 'showHeroSearch', 'showInfoBar', 'showMasVendidos', 'showStats', 'showWhatsApp', 'showBreadcrumb', 'showAbout', 'showStoreChip', 'showBusinessHours', 'showStoreLocation']);
+const arrayKeys = new Set(['categories', 'reviewsAvatars', 'sectionOrder', 'heroBlockOrder', 'featuredProductIds']);
 const alignmentKeys = new Set(['sectionAlignment', 'heroBlockAlignment']);
-const unsettableKeys = new Set(['logoImage', 'heroCoverImage']);
+const unsettableKeys = new Set(['logoImage', 'heroCoverImage', 'featuredProductIds']);
 
 function isValidValue(key: string, value: unknown): boolean {
   if (numberKeys.has(key)) return typeof value === 'number' && Number.isFinite(value);

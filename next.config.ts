@@ -74,6 +74,10 @@ const nextConfig: NextConfig = {
         headers: securityHeaders,
       },
       {
+        source: '/vendedor/plantillas',
+        headers: [{ key: 'Content-Security-Policy', value: CSP.replace("frame-src 'none'", "frame-src 'self'") }],
+      },
+      {
         // API routes: no caching + Vary so CDN doesn't cache CORS responses
         source: '/api/(.*)',
         headers: [

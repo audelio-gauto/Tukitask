@@ -2,10 +2,12 @@
 import { cloneElement, isValidElement, useId, useState, useEffect, useRef, type ReactNode } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabaseClient';
-import { loadStoreProducts, mergeStoreTemplate, recentProductsTitle, storeCategories, storeCategoryLabel, storeSectionOrder, STORE_FONT_OPTIONS, STORE_SECTION_ORDER } from '@/app/tienda/storePresentation';
+import { contrastRatio, featuredStoreProducts, loadStoreProducts, mergeStoreTemplate, recentProductsTitle, storeCategories, storeCategoryLabel, storeSectionOrder, STORE_FONT_OPTIONS, STORE_SECTION_ORDER } from '@/app/tienda/storePresentation';
 import { gs } from '@/app/tienda/data';
 import type { DbProduct } from '@/types/market';
 import { restoreStoreDraft, serializeStoreDraft } from './storeDraft';
+import StorePreviewFrame from './StorePreviewFrame';
+import ImageCropper from './ImageCropper';
 
 /* ═══════════════════════════════════════════════════════════════
    TYPES
@@ -73,6 +75,13 @@ export interface StoreTemplateConfig {
   // Hero block order & alignment
   heroBlockOrder?: string[];
   heroBlockAlignment?: Record<string, 'left' | 'center' | 'right'>;
+  featuredProductIds?: string[];
+  showBusinessHours?: boolean;
+  showStoreLocation?: boolean;
+  pickupCity?: string;
+  openFrom?: string;
+  openTo?: string;
+  openDays?: string[];
 }
 
 const DEFAULTS: StoreTemplateConfig = {
@@ -117,8 +126,17 @@ const TEMPLATE_KEYS: (keyof StoreTemplateConfig)[] = [
   ...Object.keys(DEFAULTS) as (keyof StoreTemplateConfig)[],
   'logoImage', 'heroCoverImage', 'aboutText', 'aboutImage', 'heroBlockOrder', 'heroBlockAlignment',
   'sectionAlignment', 'seoTitle', 'seoDescription', 'seoKeywords',
+  'featuredProductIds', 'showBusinessHours', 'showStoreLocation',
 ];
 const draftKey = (vendorId: string) => `tukitask_store_draft_${vendorId}`;
+
+function normalizeConfig(stored: Partial<StoreTemplateConfig>, vendorId: string): StoreTemplateConfig {
+  return {
+    ...DEFAULTS, ...stored, storeSlug: vendorId, sectionOrder: storeSectionOrder(stored.sectionOrder),
+    masVendidosTitle: recentProductsTitle(stored.masVendidosTitle),
+    heroBlockOrder: (stored.heroBlockOrder ?? DEFAULT_HERO_BLOCK_ORDER).filter(id => id !== 'reviews'),
+  };
+}
 
 /* ═══════════════════════════════════════════════════════════════
    PALETTES
@@ -169,7 +187,9 @@ function MiniPreview({ cfg, products, categoryLabels, productsLoading, productsE
   const acc         = cfg.accentColor;
   const grad        = `linear-gradient(135deg, ${cfg.heroGrad1} 0%, ${cfg.heroGrad2} 100%)`;
   const searchPH    = cfg.heroSearchPlaceholder || 'Buscar productos...';
-  const masVTitle   = recentProductsTitle(cfg.masVendidosTitle);
+  const selectedProducts = featuredStoreProducts(products, cfg.featuredProductIds);
+  const masVTitle = Array.isArray(cfg.featuredProductIds) && recentProductsTitle(cfg.masVendidosTitle) === 'Productos recientes'
+    ? 'Productos destacados' : recentProductsTitle(cfg.masVendidosTitle);
   const titleSz     = (cfg.heroTitleFontSize ?? 28) / 1.8;
   const titleClr    = cfg.heroTitleColor ?? '#ffffff';
   const descSz      = (cfg.heroDescFontSize ?? 14) / 1.4;
@@ -259,11 +279,11 @@ function MiniPreview({ cfg, products, categoryLabels, productsLoading, productsE
     </div>
   );
 
-  const masVendidosEl = cfg.showMasVendidos !== false && products.length >= 2 ? (
+  const masVendidosEl = cfg.showMasVendidos !== false && selectedProducts.length >= (Array.isArray(cfg.featuredProductIds) ? 1 : 2) ? (
     <div style={{ padding: '6px 10px', background: bodyBg }}>
       <div style={{ fontSize: 12, fontWeight: 800, color: secTitleClr, marginBottom: 5 }}>{masVTitle}</div>
       <div style={{ display: 'grid', gridTemplateColumns: `repeat(${mode === 'mobile' ? 2 : 4}, minmax(0, 1fr))`, gap: 6 }}>
-        {products.slice(0, 4).map(item => (
+        {selectedProducts.map(item => (
           <div key={item.id} style={{ flex: 1, minWidth: 0, background: '#fff', border: '1px solid #e2e8f0', borderRadius: radius, overflow: 'hidden' }}>
             <div style={{ height: 80, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, background: '#f1f5f9' }}>{item.image ? <img src={item.image} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : 'Sin imagen'}</div>
             <div style={{ padding: '3px 4px 4px' }}>
@@ -393,7 +413,9 @@ export default function PlantillasPage() {
   const [configError, setConfigError] = useState('');
   const [loadRetry, setLoadRetry] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   const [logoUploading, setLogoUploading] = useState(false);
+  const [cropFile, setCropFile] = useState<{ file: File; kind: 'logo' | 'cover' } | null>(null);
   const [products, setProducts] = useState<DbProduct[]>([]);
   const [categoryLabels, setCategoryLabels] = useState<Record<string, string>>({});
   const [productsLoading, setProductsLoading] = useState(true);
@@ -403,6 +425,7 @@ export default function PlantillasPage() {
   const [view, setView]       = useState<'gallery' | 'editor'>('editor');
   const [editorSection, setEditorSection] = useState<'identity' | 'cover' | 'design' | 'content' | 'publish'>('identity');
   const [previewMode, setPreviewMode] = useState<'mobile' | 'desktop'>('desktop');
+  const [productQuery, setProductQuery] = useState('');
   const [hasChanges, setHasChanges] = useState(false);
   const [draftMessage, setDraftMessage] = useState('');
   const [dragIdx, setDragIdx] = useState<number | null>(null);
@@ -410,6 +433,7 @@ export default function PlantillasPage() {
   const dirtyKeys = useRef(new Set<keyof StoreTemplateConfig>());
   const editVersion = useRef(0);
   const originalFont = useRef('');
+  const discardInProgress = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -443,11 +467,7 @@ export default function PlantillasPage() {
           setDraftMessage('No se pudo recuperar el borrador local. Revisá tu configuración antes de guardar.');
         }
         const merged = { ...stored, ...draft };
-        setCfg({
-          ...DEFAULTS, ...merged, storeSlug: user.id, sectionOrder: storeSectionOrder(merged.sectionOrder),
-          masVendidosTitle: recentProductsTitle(merged.masVendidosTitle),
-          heroBlockOrder: (merged.heroBlockOrder ?? DEFAULT_HERO_BLOCK_ORDER).filter(id => id !== 'reviews'),
-        });
+        setCfg(normalizeConfig(merged, user.id));
         setVendorId(user.id);
       } catch (error) {
         if (active) setConfigError(error instanceof Error ? error.message : 'No se pudo cargar la configuración.');
@@ -470,7 +490,7 @@ export default function PlantillasPage() {
   }, [cfg, hasChanges, vendorId]);
 
   useEffect(() => {
-    if (!hasChanges && !logoUploading) return;
+    if (!hasChanges && !logoUploading && !cropFile) return;
     const beforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
@@ -501,7 +521,7 @@ export default function PlantillasPage() {
       window.removeEventListener('beforeunload', beforeUnload);
       document.removeEventListener('click', confirmNavigation, true);
     };
-  }, [hasChanges, logoUploading]);
+  }, [hasChanges, logoUploading, cropFile]);
 
   useEffect(() => {
     if (!vendorId) return;
@@ -571,7 +591,7 @@ export default function PlantillasPage() {
   }
 
   async function handleSave() {
-    if (!vendorId || saving || logoUploading) return;
+    if (!vendorId || saving || logoUploading || discardInProgress.current) return;
     setSaving(true);
     const dirtyAtStart = new Set(dirtyKeys.current);
     const versionAtStart = editVersion.current;
@@ -617,6 +637,72 @@ export default function PlantillasPage() {
     }
   }
 
+  async function handleDiscard() {
+    if (!hasChanges || saving || logoUploading || discardInProgress.current || !window.confirm('Se descartarán todos los cambios sin guardar. ¿Continuar?')) return;
+    discardInProgress.current = true;
+    setDiscarding(true);
+    const versionAtStart = editVersion.current;
+    try {
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || user?.id !== vendorId) throw new Error('La sesión cambió. Volvé a iniciar sesión.');
+      const { data, error } = await supabase.from('store_configs').select('config').eq('vendor_id', vendorId).maybeSingle();
+      if (error) throw new Error(`No se pudo recuperar la configuración: ${error.message}`);
+      if (editVersion.current !== versionAtStart) throw new Error('Hubo nuevas ediciones. Revisalas antes de descartar.');
+      sessionStorage.removeItem(draftKey(vendorId));
+      const stored = (data?.config ?? {}) as Partial<StoreTemplateConfig>;
+      originalFont.current = stored.storeFont ?? '';
+      dirtyKeys.current.clear();
+      editVersion.current += 1;
+      setCfg(normalizeConfig(stored, vendorId));
+      setHasChanges(false);
+      setDraftMessage('');
+      setSaved(false);
+    } catch (error) {
+      alert('No se pudieron descartar los cambios: ' + (error instanceof Error ? error.message : 'Error desconocido'));
+    } finally {
+      discardInProgress.current = false;
+      setDiscarding(false);
+    }
+  }
+
+  function chooseImage(file: File | undefined, kind: 'logo' | 'cover') {
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      alert('Seleccioná una imagen JPG, PNG o WebP.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      alert('La imagen original debe pesar como máximo 5 MB.');
+      return;
+    }
+    setCropFile({ file, kind });
+  }
+
+  async function applyImage(blob: Blob, kind: 'logo' | 'cover') {
+    setLogoUploading(true);
+    try {
+      if (kind === 'logo') {
+        const { data: { user }, error: authError } = await supabase.auth.getUser();
+        if (authError || user?.id !== vendorId) throw new Error('La sesión cambió. Volvé a iniciar sesión.');
+        const path = `${user.id}/store-logo-${Date.now()}-${Math.random().toString(36).slice(2)}.png`;
+        const { data, error } = await supabase.storage.from('product-images').upload(path, blob, { contentType: 'image/png', cacheControl: '3600', upsert: false });
+        if (error || !data) throw new Error(error?.message ?? 'No se pudo subir el logo.');
+        const { data: { publicUrl } } = supabase.storage.from('product-images').getPublicUrl(data.path);
+        update('logoImage', publicUrl);
+      } else {
+        const result = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('No se pudo leer la portada.'));
+          reader.onerror = () => reject(new Error('No se pudo leer la portada.'));
+          reader.readAsDataURL(blob);
+        });
+        update('heroCoverImage', result);
+      }
+    } finally {
+      setLogoUploading(false);
+    }
+  }
+
   function moveHeroBlock(idx: number, dir: -1 | 1) {
     const order = [...(cfg.heroBlockOrder ?? DEFAULT_HERO_BLOCK_ORDER)];
     const newIdx = idx + dir;
@@ -638,6 +724,24 @@ export default function PlantillasPage() {
   const storeUrl = `/tienda/${vendorId}`;
   const shareUrl = typeof window !== 'undefined' ? `${window.location.origin}${storeUrl}` : storeUrl;
   const previewProps = { cfg, products, categoryLabels, productsLoading, productsError, verified };
+  const previewCfg = {
+    ...DEFAULTS,
+    ...mergeStoreTemplate({}, cfg, TEMPLATE_KEYS),
+    pickupCity: cfg.showStoreLocation ? cfg.pickupCity : undefined,
+    openFrom: cfg.showBusinessHours ? cfg.openFrom : undefined,
+    openTo: cfg.showBusinessHours ? cfg.openTo : undefined,
+    openDays: cfg.showBusinessHours ? cfg.openDays : undefined,
+  };
+  const selectedIds = Array.isArray(cfg.featuredProductIds) ? cfg.featuredProductIds : [];
+  const contrastChecks = [
+    { name: 'texto sobre el color de acento', ratio: contrastRatio(cfg.accentText, cfg.accentColor) },
+    ...[cfg.heroGrad1, cfg.heroGrad2].flatMap(color => [
+      { name: 'título de portada sobre el degradado', ratio: contrastRatio(cfg.heroTitleColor ?? '#ffffff', color) },
+      { name: 'descripción de portada sobre el degradado', ratio: contrastRatio(cfg.heroDescColor ?? '#94a3b8', color) },
+    ]),
+    { name: 'títulos de sección sobre el fondo', ratio: contrastRatio(cfg.sectionTitleColor ?? '#0f172a', cfg.bodyBg ?? '#f8fafc') },
+  ];
+  const contrastWarnings = [...new Set(contrastChecks.filter(check => check.ratio === null || check.ratio < 4.5).map(check => check.name))];
 
   if (loadingConfig) return <div>Cargando la configuración de tu tienda...</div>;
   if (configError) return <div role="alert">{configError} <button type="button" className="vnd-btn vnd-btn-secondary" onClick={() => setLoadRetry(value => value + 1)}>Reintentar</button></div>;
@@ -733,14 +837,15 @@ export default function PlantillasPage() {
           <a href={storeUrl} target="_blank" rel="noreferrer" className="vnd-btn vnd-btn-secondary" style={{ textDecoration: 'none' }}>
             Ver tienda guardada
           </a>
-          <button className="vnd-btn vnd-btn-primary" onClick={handleSave} disabled={saved || saving || logoUploading}>
+          <button className="vnd-btn vnd-btn-primary" onClick={handleSave} disabled={saved || saving || logoUploading || discarding}>
             {saving ? 'Guardando...' : saved ? 'Guardado' : 'Guardar cambios'}
           </button>
+          <button type="button" className="vnd-btn vnd-btn-secondary" onClick={handleDiscard} disabled={!hasChanges || saving || logoUploading || discarding}>Descartar cambios</button>
         </div>
       </div>
 
       <div className={`vnd-store-save-status${hasChanges ? ' is-dirty' : ''}`} role="status" aria-live="polite">
-        {logoUploading ? 'Subiendo el logo. Esperá antes de guardar.' : saving ? 'Guardando cambios...' : hasChanges ? 'Tenés cambios sin guardar. La tienda pública todavía no los muestra.' : 'No hay cambios pendientes.'}
+        {logoUploading ? 'Procesando la imagen. Esperá antes de guardar.' : saving ? 'Guardando cambios...' : hasChanges ? 'Tenés cambios sin guardar. La tienda pública todavía no los muestra.' : 'No hay cambios pendientes.'}
       </div>
       {draftMessage && <p className="vnd-store-draft-message" role="status">{draftMessage}</p>}
       {saved && (
@@ -772,7 +877,7 @@ export default function PlantillasPage() {
             <Field label="Nombre de la tienda">
               <input className="vnd-input" value={cfg.storeName} onChange={e => update('storeName', e.target.value)} maxLength={60} />
             </Field>
-            <Field label="Logo de la tienda">
+            <Field label="Logo de la tienda" hint="Recomendado: imagen cuadrada de 512 × 512 px o más. JPG, PNG o WebP, hasta 5 MB.">
               <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                 <div style={{ width: 56, height: 56, borderRadius: 12, background: 'var(--vnd-bg)', border: '2px dashed var(--vnd-border)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0 }}>
                   {cfg.logoImage
@@ -782,30 +887,11 @@ export default function PlantillasPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 0 }}>
                   <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, cursor: 'pointer', padding: '7px 10px', background: 'var(--vnd-bg)', border: '1px solid var(--vnd-border)', borderRadius: 8, fontSize: '0.78rem', fontWeight: 600, color: 'var(--vnd-text)' }}>
                     {logoUploading ? 'Subiendo imagen...' : 'Subir imagen'}
-                    <input type="file" accept="image/*" disabled={logoUploading} style={{ display: 'none' }}
-                      onChange={async e => {
+                    <input type="file" accept="image/jpeg,image/png,image/webp" disabled={logoUploading} style={{ display: 'none' }}
+                      onChange={e => {
                         const input = e.currentTarget;
-                        const file = input.files?.[0];
-                        if (!file) return;
-                        setLogoUploading(true);
-                        try {
-                          if (!file.type.startsWith('image/')) throw new Error('Seleccioná una imagen.');
-                          if (file.size > 2 * 1024 * 1024) throw new Error('La imagen debe pesar como máximo 2 MB.');
-                          const { data: { user }, error: authError } = await supabase.auth.getUser();
-                          if (authError || user?.id !== vendorId) throw new Error('La sesión cambió. Volvé a iniciar sesión.');
-                          const ext = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
-                          const path = `${user.id}/store-logo-${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
-                          const { data, error } = await supabase.storage
-                            .from('product-images').upload(path, file, { cacheControl: '3600', upsert: false });
-                          if (error || !data) throw new Error(error?.message ?? 'Error desconocido');
-                          const { data: { publicUrl } } = supabase.storage.from('product-images').getPublicUrl(data.path);
-                          update('logoImage', publicUrl);
-                        } catch (error) {
-                          alert('No se pudo subir el logo: ' + (error instanceof Error ? error.message : 'Error desconocido'));
-                        } finally {
-                          input.value = '';
-                          setLogoUploading(false);
-                        }
+                        chooseImage(input.files?.[0], 'logo');
+                        input.value = '';
                       }}
                     />
                   </label>
@@ -823,6 +909,10 @@ export default function PlantillasPage() {
             <Field label="WhatsApp">
               <input className="vnd-input" value={cfg.whatsapp} onChange={e => update('whatsapp', e.target.value)} placeholder="0981000000" maxLength={20} />
             </Field>
+            <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--vnd-text-secondary)' }}>El WhatsApp se muestra solo si el botón está activado y el número es válido.</p>
+            <Toggle enabled={cfg.showStoreLocation === true} onToggle={() => update('showStoreLocation', cfg.showStoreLocation !== true)} label="Mostrar ciudad de recogida" />
+            <Toggle enabled={cfg.showBusinessHours === true} onToggle={() => update('showBusinessHours', cfg.showBusinessHours !== true)} label="Mostrar horario de atención" />
+            <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--vnd-text-secondary)' }}>Se usan los datos guardados en <Link href="/vendedor/configuracion">Configuración</Link> y deben estar completos. La dirección y la referencia de recogida no se publican. Activá también la barra de información en Contenido.</p>
             <Field label="Enlace público" hint="Este enlace identifica tu tienda y funciona en otros dispositivos.">
               <span style={{ fontSize: '0.8rem', wordBreak: 'break-all' }}>{shareUrl}</span>
             </Field>
@@ -910,7 +1000,7 @@ export default function PlantillasPage() {
                 maxLength={220}
               />
             </Field>
-            <Field label="Imagen de fondo del hero" hint="Foto de tu local, productos o equipo (máx 1 MB)">
+            <Field label="Imagen de fondo del hero" hint="Recomendado: 1600 × 600 px o más. JPG, PNG o WebP, hasta 5 MB; portada procesada hasta 1 MB.">
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {cfg.heroCoverImage && (
                   <div style={{ position: 'relative', borderRadius: 10, overflow: 'hidden', height: 80 }}>
@@ -924,14 +1014,11 @@ export default function PlantillasPage() {
                 )}
                 <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, cursor: 'pointer', padding: '10px', background: 'var(--vnd-bg)', border: '2px dashed var(--vnd-border)', borderRadius: 10, fontSize: '0.78rem', fontWeight: 600, color: 'var(--vnd-text-muted)' }}>
                   🖼️ {cfg.heroCoverImage ? 'Cambiar imagen de fondo' : 'Subir imagen de fondo'}
-                  <input type="file" accept="image/*" style={{ display: 'none' }}
+                  <input type="file" accept="image/jpeg,image/png,image/webp" disabled={logoUploading} style={{ display: 'none' }}
                     onChange={e => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      if (file.size > 1024 * 1024) { alert('Máx 1 MB'); return; }
-                      const reader = new FileReader();
-                      reader.onload = ev => { if (ev.target?.result) update('heroCoverImage', ev.target.result as string); };
-                      reader.readAsDataURL(file);
+                      const input = e.currentTarget;
+                      chooseImage(input.files?.[0], 'cover');
+                      input.value = '';
                     }}
                   />
                 </label>
@@ -1023,14 +1110,49 @@ export default function PlantillasPage() {
             <Toggle enabled={cfg.showHeroSearch !== false} onToggle={() => update('showHeroSearch', cfg.showHeroSearch === false)} label="🔍 Buscador en portada" />
             <Toggle enabled={cfg.showStats !== false} onToggle={() => update('showStats', cfg.showStats === false)} label="📊 Estadísticas en portada" />
             <Toggle enabled={cfg.showWhatsApp !== false} onToggle={() => update('showWhatsApp', cfg.showWhatsApp === false)} label="💬 Botón WhatsApp" />
-            <Toggle enabled={cfg.showInfoBar !== false} onToggle={() => update('showInfoBar', cfg.showInfoBar === false)} label="Mostrar verificación cuando corresponda" />
-            <Toggle enabled={cfg.showMasVendidos !== false} onToggle={() => update('showMasVendidos', cfg.showMasVendidos === false)} label="Sección de productos recientes" />
+            <Toggle enabled={cfg.showInfoBar !== false} onToggle={() => update('showInfoBar', cfg.showInfoBar === false)} label="Barra de información y verificación" />
+            <Toggle enabled={cfg.showMasVendidos !== false} onToggle={() => update('showMasVendidos', cfg.showMasVendidos === false)} label="Sección de productos seleccionados o recientes" />
             <div style={{ opacity: cfg.showMasVendidos === false ? 0.45 : 1, pointerEvents: cfg.showMasVendidos === false ? 'none' : 'auto' }}>
-              <Field label="Título de productos recientes" hint="Se muestran los productos publicados más recientemente, no un ranking de ventas.">
+              <Field label="Título de la sección" hint="No representa un ranking de ventas.">
                 <input className="vnd-input" value={cfg.masVendidosTitle ?? ''} onChange={e => update('masVendidosTitle', e.target.value)} placeholder="Productos recientes" maxLength={40} />
               </Field>
             </div>
             <Toggle enabled={cfg.showBreadcrumb !== false} onToggle={() => update('showBreadcrumb', cfg.showBreadcrumb === false)} label="🗺️ Miga de pan (Catálogo › Mi Tienda)" />
+          </Section>
+          <Section title="Productos destacados">
+            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--vnd-text-secondary)' }}>Elegí hasta cuatro productos publicados y su orden, o mostrá los más recientes automáticamente.</p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" aria-pressed={!Array.isArray(cfg.featuredProductIds)} onClick={() => {
+                if (selectedIds.length && !window.confirm('Se quitará la selección manual. ¿Usar productos recientes?')) return;
+                update('featuredProductIds', undefined);
+              }}>Recientes automáticos</button>
+              <button type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" aria-pressed={Array.isArray(cfg.featuredProductIds)} onClick={() => { if (!Array.isArray(cfg.featuredProductIds)) update('featuredProductIds', []); }}>Selección manual</button>
+            </div>
+            {Array.isArray(cfg.featuredProductIds) && (
+              <>
+                <p style={{ margin: 0, fontSize: '0.78rem' }}>{selectedIds.length}/4 seleccionados. Los productos no publicados se ocultan hasta que vuelvan a estar disponibles.</p>
+                {selectedIds.map((id, index) => {
+                  const product = products.find(item => item.id === id);
+                  return <div key={id} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ flex: 1 }}>{index + 1}. {product?.name ?? (productsLoading ? 'Cargando...' : productsError ? 'No se pudo verificar el producto' : 'Producto no disponible')}</span>
+                    <button type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" aria-label={`Subir ${product?.name ?? 'producto'}`} disabled={index === 0} onClick={() => { const next = [...selectedIds]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; update('featuredProductIds', next); }}>↑</button>
+                    <button type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" aria-label={`Bajar ${product?.name ?? 'producto'}`} disabled={index === selectedIds.length - 1} onClick={() => { const next = [...selectedIds]; [next[index + 1], next[index]] = [next[index], next[index + 1]]; update('featuredProductIds', next); }}>↓</button>
+                    <button type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" onClick={() => update('featuredProductIds', selectedIds.filter(item => item !== id))}>Quitar</button>
+                  </div>;
+                })}
+                <Field label="Buscar productos publicados">
+                  <input className="vnd-input" value={productQuery} onChange={event => setProductQuery(event.target.value)} />
+                </Field>
+                {productsError ? <button type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" onClick={() => setProductsRetry(value => value + 1)}>Reintentar carga de productos</button> : productsLoading ? <span>Cargando productos...</span> : (
+                  <div style={{ maxHeight: 240, overflowY: 'auto', display: 'grid', gap: 6 }}>
+                    {products.filter(product => !selectedIds.includes(product.id) && product.name.toLocaleLowerCase().includes(productQuery.toLocaleLowerCase())).map(product => (
+                      <button key={product.id} type="button" className="vnd-btn vnd-btn-secondary vnd-btn-sm" disabled={selectedIds.length >= 4} onClick={() => update('featuredProductIds', [...selectedIds, product.id])}>Agregar {product.name}</button>
+                    ))}
+                    {products.length === 0 && <span>No hay productos publicados.</span>}
+                  </div>
+                )}
+              </>
+            )}
           </Section>
           </div>
 
@@ -1146,6 +1268,8 @@ export default function PlantillasPage() {
 
           {/* Colors */}
           <Section title="Colores">
+            {contrastWarnings.length > 0 && <p role="status" style={{ margin: 0, color: 'var(--vnd-warning)', fontSize: '0.8rem' }}>Revisá el contraste o el formato de color: {contrastWarnings.join(', ')}. Se recomienda una relación mínima de 4.5:1.</p>}
+            {cfg.heroCoverImage && <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--vnd-text-secondary)' }}>La legibilidad sobre fotografías depende de la imagen; revisala en la vista previa.</p>}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
               {PALETTES.map(p => {
                 const selected = cfg.heroGrad1 === p.grad1 && cfg.accentColor === p.accent;
@@ -1196,9 +1320,21 @@ export default function PlantillasPage() {
           </div>
 
           <div hidden={editorSection !== 'publish'}>
+            <Section title="Buscadores y redes sociales">
+              <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--vnd-text-secondary)' }}>Estos textos describen la versión guardada. Las plataformas pueden actualizar sus vistas con demora.</p>
+              <Field label="Título para compartir" hint={`${(cfg.seoTitle ?? '').length}/60 caracteres. Si lo dejás vacío se usa el nombre de la tienda.`}>
+                <input className="vnd-input" value={cfg.seoTitle ?? ''} onChange={event => update('seoTitle', event.target.value)} maxLength={60} />
+              </Field>
+              <Field label="Descripción para compartir" hint={`${(cfg.seoDescription ?? '').length}/160 caracteres. Si la dejás vacía se usa la descripción de portada.`}>
+                <textarea className="vnd-input" value={cfg.seoDescription ?? ''} onChange={event => update('seoDescription', event.target.value)} maxLength={160} rows={3} />
+              </Field>
+            </Section>
             <Section title="Publicar y compartir">
               <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--vnd-text-secondary)', lineHeight: 1.5 }}>
                 Guardá tus cambios para que aparezcan en la tienda pública. El enlace abre siempre la última versión guardada.
+              </p>
+              <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--vnd-text-secondary)', lineHeight: 1.5 }}>
+                Para verla como cliente, abrí el enlace en una ventana privada o con una cuenta de cliente. La sesión de vendedor mantiene su acceso separado.
               </p>
               <div className="vnd-store-share-url">{shareUrl}</div>
               <button
@@ -1238,12 +1374,11 @@ export default function PlantillasPage() {
             <button type="button" aria-pressed={previewMode === 'desktop'} onClick={() => setPreviewMode('desktop')}>Computadora</button>
           </div>
           <div className="vnd-store-preview-frame">
-            <div className={previewMode === 'mobile' ? 'vnd-store-preview-mobile' : 'vnd-store-preview-desktop'}>
-              <MiniPreview {...previewProps} mode={previewMode} />
-            </div>
+            <StorePreviewFrame mode={previewMode} preview={{ vendorId, cfg: previewCfg, products, categoryLabels, productsLoading, productsError, verified }} />
           </div>
-          <p className="vnd-store-preview-note">Representación aproximada. La tienda guardada puede variar según la pantalla y los datos disponibles.</p>
+          <p className="vnd-store-preview-note">Usa la tienda real con el ancho seleccionado. Los enlaces están desactivados en esta vista; el encabezado del catálogo no se muestra.</p>
         </div>
+        {cropFile && <ImageCropper file={cropFile.file} kind={cropFile.kind} busy={logoUploading} onCancel={() => setCropFile(null)} onApply={applyImage} />}
       </div>
     </div>
   );

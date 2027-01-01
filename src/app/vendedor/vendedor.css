@@ -1085,6 +1085,10 @@
 .vnd-store-preview-mobile { max-width: 320px; margin: 0 auto; }
 .vnd-store-preview-desktop { width: 100%; }
 .vnd-store-preview-note { margin: 10px 0 0; }
+.vnd-store-crop-dialog { width: min(620px, calc(100% - 32px)); max-height: 90vh; overflow-y: auto; padding: 20px; border: 0; border-radius: 14px; background: var(--vnd-surface); color: var(--vnd-text-primary); }
+.vnd-store-crop-dialog[open] { display: grid; gap: 12px; }
+.vnd-store-crop-dialog::backdrop { background: rgba(0,0,0,.72); }
+.vnd-store-crop-dialog h2, .vnd-store-crop-dialog p { margin: 0; }
 @media (max-width: 900px) {
   .vnd-store-editor-layout { grid-template-columns: minmax(0, 1fr); }
   .vnd-store-preview { position: static; }

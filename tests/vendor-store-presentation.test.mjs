@@ -48,6 +48,67 @@ test('guardar la plantilla conserva los ajustes compartidos más recientes', () 
   assert.equal(result.commissionToDriver, true);
 });
 
+test('destacados respetan el orden manual y omiten productos no publicados', () => {
+  const { featuredStoreProducts } = helpers();
+  const products = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }];
+  const ids = result => Array.from(result, item => item.id);
+  assert.deepEqual(ids(featuredStoreProducts(products)), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(ids(featuredStoreProducts(products, ['c', 'missing', 'a', 'c'])), ['c', 'a']);
+  assert.deepEqual(ids(featuredStoreProducts(products, [])), []);
+  assert.deepEqual(ids(featuredStoreProducts(products, ['e', 'd', 'c', 'b', 'a'])), ['e', 'd', 'c', 'b']);
+});
+
+test('el contraste calcula la relación WCAG y rechaza colores incompletos', () => {
+  const { contrastRatio } = helpers();
+  assert.equal(contrastRatio('#000', '#fff'), 21);
+  assert.equal(contrastRatio('#ffffff', '#ffffff'), 1);
+  assert.equal(contrastRatio('#12', '#fff'), null);
+});
+
+test('metadatos usan los textos guardados solo cuando la tienda está verificada', async () => {
+  const source = await readFile(new URL('../src/app/tienda/[vendor_id]/page.tsx', import.meta.url), 'utf8');
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports = {};
+  let blocked = false;
+  let calls = 0;
+  const config = { seoTitle: '  Mi  negocio  ', seoDescription: '  Productos\nreales ', storeName: 'Nombre', heroDescription: 'Descripción' };
+  vm.runInNewContext(compiled, {
+    exports, Request, AbortSignal, console, process: { env: { NEXT_PUBLIC_SUPABASE_URL: 'https://example.test', NEXT_PUBLIC_SUPABASE_ANON_KEY: 'test' } },
+    require(name) {
+      if (name === 'react/jsx-runtime') return { jsx() {} };
+      if (name === './Storefront') return { __esModule: true, default() {} };
+      if (name === '@/app/api/tienda/vendor-verification/route') return { GET: async () => ({ ok: true, json: async () => ({ blocked }) }) };
+      if (name === '@supabase/supabase-js') return { createClient: () => ({ from: () => ({ select: () => ({ eq: () => ({ abortSignal: () => ({ maybeSingle: async () => { calls++; return { data: { config }, error: null }; } }) }) }) }) }) };
+      throw new Error(`Unexpected import: ${name}`);
+    },
+  });
+  const params = Promise.resolve({ vendor_id: '12345678-1234-1234-1234-123456789abc' });
+  const result = await exports.generateMetadata({ params });
+  assert.equal(result.title, 'Mi negocio');
+  assert.equal(result.description, 'Productos reales');
+  assert.equal(result.openGraph.title, 'Mi negocio');
+  assert.equal(result.twitter.description, 'Productos reales');
+  blocked = true;
+  assert.equal(Object.keys(await exports.generateMetadata({ params })).length, 0);
+  assert.equal(calls, 1);
+  assert.equal(Object.keys(await exports.generateMetadata({ params: Promise.resolve({ vendor_id: 'invalid' }) })).length, 0);
+});
+
+test('el recorte conserva la proporción y respeta posición y acercamiento', async () => {
+  const source = await readFile(new URL('../src/app/vendedor/plantillas/imageCrop.ts', import.meta.url), 'utf8');
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports });
+  const square = exports.cropRectangle(1600, 900, 1, 1, 50, 50);
+  assert.equal(square.x, 350);
+  assert.equal(square.width, 900);
+  assert.equal(square.height, 900);
+  const zoomed = exports.cropRectangle(1600, 900, 2, 2, 100, 0);
+  assert.equal(zoomed.x, 800);
+  assert.equal(zoomed.y, 0);
+  assert.equal(zoomed.width, 800);
+  assert.equal(zoomed.height, 400);
+});
+
 test('las fuentes nuevas son locales y las fuentes anteriores se conservan', () => {
   const { STORE_FONT_OPTIONS } = helpers();
   for (const name of ['Arial', 'Georgia', 'Times New Roman']) {
@@ -81,7 +142,7 @@ test('carga todas las páginas y propaga fallos o respuestas inválidas', async 
 });
 
 test('la tienda muestra productos reales sin reseñas ni rankings inventados', async () => {
-  const pageSource = await readFile(new URL('../src/app/tienda/[vendor_id]/page.tsx', import.meta.url), 'utf8');
+  const pageSource = await readFile(new URL('../src/app/tienda/[vendor_id]/Storefront.tsx', import.meta.url), 'utf8');
   const pageCode = ts.transpileModule(pageSource, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
@@ -127,7 +188,7 @@ test('la tienda muestra productos reales sin reseñas ni rankings inventados', a
     const children = node.props?.children;
     return (Array.isArray(children) ? children : [children]).map(text).join('');
   }
-  const tree = exports.default();
+  const tree = exports.default({});
   visit(tree);
   const rendered = text(tree);
   assert.equal(tree.props.style.fontFamily, 'Georgia, serif');
@@ -140,6 +201,37 @@ test('la tienda muestra productos reales sin reseñas ni rankings inventados', a
   const productCards = nodes.filter(node => node.type === 'link' && node.props.className === 'tnd-product-card');
   assert.deepEqual(productCards.map(card => card.props.href), ['/tienda/producto/one', '/tienda/producto/two']);
   assert.ok(productCards.every(card => !text(card).includes('Ver producto')));
+
+  stateIndex = 0;
+  const previewTree = exports.default({ preview: {
+    vendorId: 'vendor', products, categoryLabels: { electronica: 'Electrónica' },
+    productsLoading: false, productsError: false, verified: false,
+    cfg: { ...config, featuredProductIds: ['two', 'missing', 'one'], showStoreLocation: true,
+      pickupCity: 'Asunción', pickupAddress: 'Dirección privada', showBusinessHours: true,
+      openDays: ['lunes', 'martes'], openFrom: '08:00', openTo: '18:00' },
+  } });
+  const previewNodes = [];
+  function collectPreview(node) {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) return node.forEach(collectPreview);
+    previewNodes.push(node);
+    collectPreview(node.props?.children);
+  }
+  collectPreview(previewTree);
+  const previewText = text(previewTree);
+  assert.match(previewText, /Productos destacados/);
+  assert.match(previewText, /Ciudad: Asunción/);
+  assert.match(previewText, /lunes, martes.*08:00–18:00/);
+  assert.doesNotMatch(previewText, /Dirección privada/);
+  assert.deepEqual(previewNodes.filter(node => node.props?.className === 'tnd-store-recent-card').map(node => node.props.href), [
+    '/tienda/producto/two', '/tienda/producto/one',
+  ]);
+  stateIndex = 0;
+  const privateTree = exports.default({ preview: {
+    vendorId: 'vendor', products, categoryLabels: {}, productsLoading: false, productsError: false, verified: false,
+    cfg: { ...config, pickupCity: 'Asunción', openDays: ['lunes'], openFrom: '08:00', openTo: '18:00' },
+  } });
+  assert.doesNotMatch(text(privateTree), /Asunción|08:00/);
 });
 
 test('el borrador conserva cambios y eliminación de imágenes sin incluir campos ajenos', async () => {
@@ -159,6 +251,10 @@ test('el borrador conserva cambios y eliminación de imágenes sin incluir campo
   assert.throws(() => exports.restoreStoreDraft('[{"key":"deliveryCities","value":[]}]', ['storeName']), /inválido/);
   assert.throws(() => exports.restoreStoreDraft('[{"key":"storeName","value":42}]', ['storeName']), /inválido/);
   assert.throws(() => exports.restoreStoreDraft('[{"key":"storeName","unset":true}]', ['storeName']), /inválido/);
+  const selected = exports.restoreStoreDraft('[{"key":"featuredProductIds","value":["b","a"]},{"key":"showBusinessHours","value":true}]', ['featuredProductIds', 'showBusinessHours']);
+  assert.deepEqual(Array.from(selected.values.featuredProductIds), ['b', 'a']);
+  assert.equal(selected.values.showBusinessHours, true);
+  assert.throws(() => exports.restoreStoreDraft('[{"key":"featuredProductIds","value":[42]}]', ['featuredProductIds']), /inválido/);
 });
 
 test('el editor muestra secciones, vista previa adaptable y protege cambios sin guardar', async () => {
@@ -191,6 +287,10 @@ test('el editor muestra secciones, vista previa adaptable y protege cambios sin 
     addEventListener(name, callback) { listeners[name] = callback; },
     removeEventListener() {},
   };
+  const supabase = {
+    auth: { getUser: async () => ({ data: { user: { id: 'vendor' } }, error: null }) },
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { config: { storeName: 'Guardada' } }, error: null }) }) }) }),
+  };
   const react = {
     useState(initial) {
       const index = stateIndex++;
@@ -204,19 +304,23 @@ test('el editor muestra secciones, vista previa adaptable y protege cambios sin 
     useEffect(callback) { effects.push(callback); },
   };
   const element = (type, props) => ({ type, props: props ?? {} });
+  const StorePreviewFrame = () => null;
+  const ImageCropper = () => null;
   const exports = {};
   vm.runInNewContext(editorCode, {
     exports, console, URL, Element: TestElement, HTMLAnchorElement: TestAnchor,
     window: browser, document,
-    sessionStorage: { setItem: (key, value) => storage.set(key, value), getItem: key => storage.get(key) ?? null },
+    sessionStorage: { setItem: (key, value) => storage.set(key, value), getItem: key => storage.get(key) ?? null, removeItem: key => storage.delete(key) },
     require(name) {
       if (name === 'react') return react;
       if (name === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: 'fragment' };
       if (name === 'next/link') return { __esModule: true, default: 'link' };
-      if (name === '@/lib/supabaseClient') return { supabase: {} };
+      if (name === '@/lib/supabaseClient') return { supabase };
       if (name === '@/app/tienda/storePresentation') return helpers();
       if (name === '@/app/tienda/data') return { gs: value => `Gs. ${value}` };
       if (name === './storeDraft') return draftExports;
+      if (name === './StorePreviewFrame') return { __esModule: true, default: StorePreviewFrame };
+      if (name === './ImageCropper') return { __esModule: true, default: ImageCropper };
       throw new Error(`Unexpected import: ${name}`);
     },
   });
@@ -267,10 +371,26 @@ test('el editor muestra secciones, vista previa adaptable y protege cambios sin 
 
   nodes.find(node => node.type === 'button' && node.props.children === 'Celular').props.onClick();
   nodes = collect(render());
-  const preview = nodes.find(node => node.type === exports.MiniPreview);
+  const preview = nodes.find(node => node.type === StorePreviewFrame);
   assert.equal(preview.props.mode, 'mobile');
-  const mobile = collect(exports.MiniPreview(preview.props));
-  assert.ok(mobile.some(node => node.props?.style?.gridTemplateColumns === 'repeat(2, minmax(0, 1fr))'));
-  const desktop = collect(exports.MiniPreview({ ...preview.props, mode: 'desktop' }));
-  assert.ok(desktop.some(node => node.props?.style?.gridTemplateColumns === 'repeat(4, minmax(0, 1fr))'));
+  assert.equal(preview.props.preview.cfg.storeName, 'Nuevo nombre');
+  assert.equal(preview.props.preview.cfg.pickupCity, undefined);
+  assert.equal(preview.props.preview.cfg.openFrom, undefined);
+  stateValues[0] = { ...stateValues[0], pickupCity: 'Asunción', pickupAddress: 'Privada', pickupReference: 'Referencia privada', openFrom: '08:00', openTo: '18:00', openDays: ['lunes'], showStoreLocation: true, showBusinessHours: true };
+  nodes = collect(render());
+  const visiblePreview = nodes.find(node => node.type === StorePreviewFrame).props.preview.cfg;
+  assert.equal(visiblePreview.pickupCity, 'Asunción');
+  assert.equal(visiblePreview.openFrom, '08:00');
+  assert.equal(visiblePreview.pickupAddress, undefined);
+  assert.equal(visiblePreview.pickupReference, undefined);
+
+  const discard = nodes.find(node => node.type === 'button' && node.props.children === 'Descartar cambios');
+  await discard.props.onClick();
+  assert.ok(storage.has('tukitask_store_draft_vendor'));
+  browser.confirm = () => true;
+  await discard.props.onClick();
+  nodes = collect(render());
+  assert.ok(nodes.some(node => node.type === 'input' && node.props.value === 'Guardada'));
+  assert.ok(!storage.has('tukitask_store_draft_vendor'));
+  assert.ok(nodes.some(node => node.props?.className === 'vnd-store-save-status'));
 });
