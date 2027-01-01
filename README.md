@@ -148,6 +148,17 @@ portada, colores y orden de secciones. El enlace público usa el identificador
 del vendedor; la vista previa muestra productos publicados y la tienda abierta
 en otra pestaña muestra la última configuración guardada.
 
+Las opciones están agrupadas en Identidad, Portada, Diseño, Contenido y
+Publicación. La vista previa de celular o computadora es aproximada. Los
+cambios sin guardar se conservan temporalmente en la pestaña cuando el
+almacenamiento del navegador está disponible; no se publican hasta guardar y
+pueden perderse al cerrar la pestaña. El editor avisa antes de salir mediante
+enlaces o cerrar la página, y permite recuperar el borrador al volver en la
+misma pestaña. El botón Atrás del navegador no siempre permite mostrar aviso.
+Las nuevas opciones tipográficas usan fuentes del dispositivo con alternativas
+locales; las fuentes externas de configuraciones anteriores se conservan,
+aunque pueden no cargarse por la política de seguridad del navegador.
+
 Las categorías se obtienen de los productos publicados, no de filtros escritos
 manualmente. La sección de productos recientes sigue el orden de publicación y
 no representa un ranking de ventas. La verificación solo se muestra cuando el

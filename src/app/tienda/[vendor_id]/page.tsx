@@ -5,7 +5,7 @@ import { useParams } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
 import { gs } from '../data';
 import type { DbProduct } from '@/types/market';
-import { loadStoreProducts, recentProductsTitle, storeCategories, storeCategoryKey, storeCategoryLabel, storeSectionOrder } from '../storePresentation';
+import { loadStoreProducts, recentProductsTitle, storeCategories, storeCategoryKey, storeCategoryLabel, storeSectionOrder, STORE_FONT_OPTIONS } from '../storePresentation';
 
 /* Inline type — mirrors StoreTemplateConfig from /vendedor/plantillas/page */
 interface StoreTemplateConfig {
@@ -73,20 +73,6 @@ interface StoreTemplateConfig {
   heroBlockAlignment?: Record<string, 'left' | 'center' | 'right'>;
 }
 
-const FONT_URLS: Record<string, string> = {
-  'Poppins':          'https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700;900&display=swap',
-  'Montserrat':       'https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700;900&display=swap',
-  'Playfair Display': 'https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;900&display=swap',
-  'Oswald':           'https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&display=swap',
-  'Lato':             'https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&display=swap',
-};
-const FONT_CSS: Record<string, string> = {
-  'Poppins':          "'Poppins', sans-serif",
-  'Montserrat':       "'Montserrat', sans-serif",
-  'Playfair Display': "'Playfair Display', serif",
-  'Oswald':           "'Oswald', sans-serif",
-  'Lato':             "'Lato', sans-serif",
-};
 const DEFAULT_HERO_BLOCK_ORDER = ['header', 'description', 'reviews', 'search', 'stats'];
 
 /* ════════════════════════════════════════════════════════════ */
@@ -292,14 +278,15 @@ export default function VendorStorePage() {
 
   useEffect(() => {
     const fontName = activeCfg?.storeFont;
-    if (!fontName || !FONT_URLS[fontName]) return;
+    const font = STORE_FONT_OPTIONS.find(option => option.value === fontName);
+    if (!font?.url) return;
     const existing = document.getElementById('store-font-link');
-    if (existing) (existing as HTMLLinkElement).href = FONT_URLS[fontName];
+    if (existing) (existing as HTMLLinkElement).href = font.url;
     else {
       const link = document.createElement('link');
       link.id = 'store-font-link';
       link.rel = 'stylesheet';
-      link.href = FONT_URLS[fontName];
+      link.href = font.url;
       document.head.appendChild(link);
     }
   }, [activeCfg?.storeFont]);
@@ -373,7 +360,7 @@ export default function VendorStorePage() {
     return catMatch && srchMatch;
   });
 
-  const storeFontFamily = activeCfg.storeFont ? (FONT_CSS[activeCfg.storeFont] ?? '') : '';
+  const storeFontFamily = STORE_FONT_OPTIONS.find(option => option.value === (activeCfg.storeFont ?? ''))?.css ?? '';
   const order = storeSectionOrder(activeCfg.sectionOrder);
   const sectionStyle = (id: string) => ({
     order: order.indexOf(id),
@@ -388,7 +375,7 @@ export default function VendorStorePage() {
     return {};
   };
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', background: activeCfg.bodyBg || undefined, ...(storeFontFamily ? { fontFamily: storeFontFamily } : {}) }}>
+    <div className="tnd-vendor-store" style={{ display: 'flex', flexDirection: 'column', background: activeCfg.bodyBg || undefined, ...(storeFontFamily ? { fontFamily: storeFontFamily } : {}) }}>
       {/* ── Breadcrumb ── */}
       {activeCfg.showBreadcrumb !== false && (
         <div style={{ order: -1, padding: '12px 24px 0', maxWidth: 1280, width: '100%', margin: '0 auto', display: 'flex', gap: 8, fontSize: '0.8rem', alignItems: 'center' }}>
@@ -599,7 +586,7 @@ export default function VendorStorePage() {
                   )}
                   <div className="tnd-product-price">{gs(p.price)}</div>
                   <div className="tnd-product-floor">{storeCategoryLabel(p.category, categoryLabels)}</div>
-                  <div style={{ marginBottom: 10 }}>
+                  <div>
                     {p.stock === 0
                       ? <span className="tnd-chip tnd-chip-out">Sin stock</span>
                       : p.stock <= 3
@@ -607,7 +594,6 @@ export default function VendorStorePage() {
                         : <span className="tnd-chip tnd-chip-stock">✓ En stock</span>
                     }
                   </div>
-                  <span className="tnd-product-action" style={{ background: acc, color: accText, borderRadius: activeCfg.btnRadius }}>Ver producto</span>
                 </div>
               </Link>
             ))}

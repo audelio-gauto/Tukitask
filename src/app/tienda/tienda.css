@@ -1067,6 +1067,11 @@
   transform: translateY(-3px);
   border-color: rgba(245,197,24,0.35);
 }
+.tnd-vendor-store .tnd-product-card:focus-visible,
+.tnd-vendor-store .tnd-store-recent-card:focus-visible {
+  outline: 3px solid var(--tnd-text-secondary);
+  outline-offset: 3px;
+}
 
 .tnd-product-img {
   height: 175px;

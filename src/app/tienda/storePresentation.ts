@@ -1,5 +1,17 @@
 import type { DbProduct } from '@/types/market';
 
+export const STORE_FONT_OPTIONS = [
+  { name: 'Sistema', value: '', css: 'var(--font-manrope, system-ui), sans-serif', url: '', legacy: false },
+  { name: 'Moderna', value: 'Arial', css: 'Arial, Helvetica, sans-serif', url: '', legacy: false },
+  { name: 'Clásica', value: 'Georgia', css: 'Georgia, serif', url: '', legacy: false },
+  { name: 'Editorial', value: 'Times New Roman', css: "'Times New Roman', Times, serif", url: '', legacy: false },
+  { name: 'Poppins', value: 'Poppins', css: "'Poppins', sans-serif", url: 'https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700;900&display=swap', legacy: true },
+  { name: 'Montserrat', value: 'Montserrat', css: "'Montserrat', sans-serif", url: 'https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700;900&display=swap', legacy: true },
+  { name: 'Playfair', value: 'Playfair Display', css: "'Playfair Display', serif", url: 'https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;900&display=swap', legacy: true },
+  { name: 'Oswald', value: 'Oswald', css: "'Oswald', sans-serif", url: 'https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&display=swap', legacy: true },
+  { name: 'Lato', value: 'Lato', css: "'Lato', sans-serif", url: 'https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&display=swap', legacy: true },
+];
+
 export const STORE_SECTION_ORDER = ['hero', 'infoBar', 'about', 'categories', 'masVendidos', 'products'];
 
 export function storeSectionOrder(order?: string[]): string[] {
