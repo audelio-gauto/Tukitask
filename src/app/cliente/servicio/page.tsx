@@ -54,18 +54,25 @@ export default function SolicitarServicioPage() {
   // Dynamic categories from DB
   const [allCategories, setAllCategories] = useState<ServiceCategory[]>([]);
   const [servicePrices, setServicePrices] = useState<Record<string, number | null>>({});
+  const [categoriesStatus, setCategoriesStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   useEffect(() => {
     fetch('/api/service-categories')
-      .then(r => r.json())
-      .then((cats: ServiceCategory[]) => {
-        if (Array.isArray(cats)) {
-          setAllCategories(cats);
-          const prices: Record<string, number | null> = {};
-          cats.forEach(c => { prices[c.service_type] = c.suggested_price; });
-          setServicePrices(prices);
-        }
+      .then(r => {
+        if (!r.ok) throw new Error('No se pudieron cargar las categorías');
+        return r.json();
       })
-      .catch(() => {});
+      .then((cats: ServiceCategory[]) => {
+        if (!Array.isArray(cats)) throw new Error('Respuesta de categorías inválida');
+        setAllCategories(cats);
+        const prices: Record<string, number | null> = {};
+        cats.forEach(c => { prices[c.service_type] = c.suggested_price; });
+        setServicePrices(prices);
+        setCategoriesStatus('ready');
+      })
+      .catch(error => {
+        console.error('[servicio] Error al cargar categorías:', error);
+        setCategoriesStatus('error');
+      });
   }, []);
 
   // Helper to get categories filtered by current gender preference
@@ -132,6 +139,13 @@ export default function SolicitarServicioPage() {
 
   // Step wizard state
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const categoryDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  useEffect(() => {
+    if (step === 2 && categoryDialogRef.current && !categoryDialogRef.current.open) {
+      categoryDialogRef.current.showModal();
+    }
+  }, [step]);
 
   // Scroll form to top whenever step changes
   const formBodyRef = useRef<HTMLDivElement | null>(null);
@@ -277,8 +291,8 @@ export default function SolicitarServicioPage() {
       <div className="enviar-success-screen">
         <div style={{ fontSize: '4rem', marginBottom: '1rem' }}>✅</div>
         <h2 style={{ fontSize: '1.5rem', fontWeight: 800, marginBottom: '0.5rem' }}>¡Solicitud enviada!</h2>
-        <p style={{ color: '#6b7280', marginBottom: '1rem', maxWidth: 320 }}>Se registró tu solicitud. Te notificaremos cuando un Tasker acepte.</p>
-        <p style={{ color: '#9ca3af', fontSize: '0.85rem', marginBottom: '2rem' }}>Redirigiendo a Mis Servicios…</p>
+        <p style={{ color: 'var(--client-text-secondary)', marginBottom: '1rem', maxWidth: 320 }}>Se registró tu solicitud. Te notificaremos cuando un Tasker acepte.</p>
+        <p style={{ color: 'var(--client-text-secondary)', fontSize: '0.85rem', marginBottom: '2rem' }}>Redirigiendo a Mis Servicios…</p>
         <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
           <Link href="/cliente/mis-servicios" className="client-btn client-btn-primary">Ver mis servicios →</Link>
         </div>
@@ -290,13 +304,13 @@ export default function SolicitarServicioPage() {
     <>
       {/* Address search fullscreen overlay */}
       {searchMode && (
-        <div className="enviar-search-overlay" style={{ background: '#fff' }}>
+        <div className="enviar-search-overlay">
           <div className="enviar-search-header">
             <button type="button" className="enviar-search-back" onClick={() => setSearchMode(false)}>
               <svg width="22" height="22" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
             </button>
             <span className="enviar-dot green" style={{ marginLeft: 8 }} />
-            <span style={{ fontSize: '0.95rem', fontWeight: 600, color: '#374151', marginLeft: 8 }}>
+            <span style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--client-text)', marginLeft: 8 }}>
               Ubicación del servicio
             </span>
           </div>
@@ -343,7 +357,7 @@ export default function SolicitarServicioPage() {
       )}
 
       {/* Clean form page */}
-      <div className="enviar-page">
+      <div className="enviar-page servicio-page">
         <div className="enviar-page-header">
           <button type="button" className="enviar-page-menu" onClick={openDrawer} aria-label="Menú">
             <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -401,7 +415,7 @@ export default function SolicitarServicioPage() {
                 {/* ── Cuándo lo necesitás (obligatorio) ── */}
                 <div className="servicio-mode-section">
                   <p className="servicio-mode-title">
-                    ¿Cuándo lo necesitás? <span style={{ color: '#ef4444' }}>*</span>
+                    ¿Cuándo lo necesitás? <span style={{ color: 'var(--alert-error-text)' }}>*</span>
                   </p>
                   <div className="servicio-mode-row">
                     <button
@@ -454,25 +468,31 @@ export default function SolicitarServicioPage() {
 
             {/* ── STEP 2: TIPO DE SERVICIO ── */}
             {step === 2 && (
-              <>
-                <div className="enviar-step-title">
-                  <div>
-                    <div className="enviar-step-title-main">¿Qué tipo de servicio?</div>
-                    <div className="enviar-step-title-sub">Elegí quién y qué necesitás</div>
-                  </div>
+              <dialog
+                ref={categoryDialogRef}
+                className="servicio-category-dialog"
+                aria-labelledby="servicio-category-title"
+                onCancel={e => { e.preventDefault(); setStep(1); }}
+              >
+                <div className="servicio-category-header">
+                  <span className="servicio-category-step">Paso 2 de 3</span>
+                  <h2 id="servicio-category-title">¿Qué servicio necesitás?</h2>
+                  <p>Elegí tu preferencia y una categoría</p>
                 </div>
 
-                {/* Gender preference cards */}
-                <div className="servicio-gender-grid">
+                <div className="servicio-category-preference">
+                  <div className="servicio-category-label" id="servicio-preference-label">Preferencia de profesional</div>
+                  <div className="servicio-gender-grid" role="group" aria-labelledby="servicio-preference-label">
                   {[
-                    { key: 'mujer',       label: 'Mujer',        avatar: '👩', sub: 'Limpieza, niñera, cocina...' },
-                    { key: 'hombre',      label: 'Hombre',       avatar: '👨', sub: 'Taskers, plomeros...' },
-                    { key: 'indiferente', label: 'Sin preferencia', avatar: '🧑', sub: 'Cualquier Tasker' },
+                    { key: 'mujer',       label: 'Mujer',           avatar: '👩' },
+                    { key: 'hombre',      label: 'Hombre',          avatar: '👨' },
+                    { key: 'indiferente', label: 'Sin preferencia',  avatar: '🧑' },
                   ].map(pref => (
                     <button
                       key={pref.key}
                       type="button"
                       className={`servicio-gender-card ${genderPreference === pref.key ? 'selected' : ''}`}
+                      aria-pressed={genderPreference === pref.key}
                       onClick={() => {
                         setGenderPreference(pref.key);
                         if (category) {
@@ -483,7 +503,6 @@ export default function SolicitarServicioPage() {
                     >
                       <span className="servicio-gender-emoji">{pref.avatar}</span>
                       <span className="servicio-gender-name">{pref.label}</span>
-                      <span className="servicio-gender-sub">{pref.sub}</span>
                       {genderPreference === pref.key && (
                         <span className="enviar-vehicle-check" style={{ top: 6, right: 6 }}>
                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
@@ -491,16 +510,26 @@ export default function SolicitarServicioPage() {
                       )}
                     </button>
                   ))}
+                  </div>
                 </div>
 
-                {/* Category grid */}
-                <div className="servicio-section-label">Categoría</div>
-                <div className="enviar-vehicle-grid">
+                <div className="servicio-category-list-heading">
+                  <span className="servicio-category-label" id="servicio-category-list-label">Categoría de servicio</span>
+                  <span>Deslizá para ver más</span>
+                </div>
+                <div className="servicio-category-scroll" role="group" aria-labelledby="servicio-category-list-label" tabIndex={0}>
+                  {categoriesStatus === 'loading' && <p className="servicio-category-message" role="status">Cargando categorías...</p>}
+                  {categoriesStatus === 'error' && <p className="servicio-category-message" role="alert">No se pudieron cargar las categorías. Volvé a intentarlo más tarde.</p>}
+                  {categoriesStatus === 'ready' && getCategoriesForGender(genderPreference).length === 0 && (
+                    <p className="servicio-category-message">No hay categorías disponibles para esta preferencia.</p>
+                  )}
+                  <div className="enviar-vehicle-grid servicio-category-grid">
                   {getCategoriesForGender(genderPreference).map(cat => (
                     <button
                       key={cat.key}
                       type="button"
                       className={`enviar-vehicle-card ${category === cat.key ? 'selected' : ''}`}
+                      aria-pressed={category === cat.key}
                       onClick={() => setCategory(cat.key)}
                     >
                       <span className="enviar-vehicle-icon">{cat.icon}</span>
@@ -517,11 +546,13 @@ export default function SolicitarServicioPage() {
                       )}
                     </button>
                   ))}
+                  </div>
                 </div>
 
-                <div className="enviar-step-actions">
+                <div className="enviar-step-actions servicio-category-actions">
                   <button type="button" className="enviar-back-btn" onClick={() => setStep(1)}>
                     <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+                    <span>Atrás</span>
                   </button>
                   <button
                     type="button"
@@ -534,7 +565,7 @@ export default function SolicitarServicioPage() {
                     <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
                   </button>
                 </div>
-              </>
+              </dialog>
             )}
 
             {/* ── STEP 3: DETALLES + PRECIO + SUBMIT ── */}
@@ -567,7 +598,7 @@ export default function SolicitarServicioPage() {
                 {/* Description — obligatorio */}
                 <div className="enviar-contact-card" style={{ marginBottom: '0.75rem', border: (!details.trim() && !audioBlob) ? '1.5px solid rgba(239,68,68,0.35)' : undefined }}>
                   <div className="enviar-contact-header" style={{ marginBottom: '0.5rem' }}>
-                    Describí el problema <span style={{ color: '#ef4444', fontWeight: 700 }}>*</span>
+                    Describí el problema <span style={{ color: 'var(--alert-error-text)', fontWeight: 700 }}>*</span>
                   </div>
                   <ServiceChatInput
                     placeholder="Ej: reparar aire acondicionado, limpiar casa 3 habitaciones..."
@@ -606,7 +637,7 @@ export default function SolicitarServicioPage() {
                     {photos.length === 0 ? (
                       <label htmlFor="photo-upload" className="photo-upload-placeholder" style={{ padding: '12px 0' }}>
                         {photosUploading ? (
-                          <span style={{ color: '#F5C518', fontSize: '0.85rem', fontWeight: 600 }}>Subiendo...</span>
+                          <span style={{ color: 'var(--panel-accent)', fontSize: '0.85rem', fontWeight: 600 }}>Subiendo...</span>
                         ) : (
                           <>
                             <svg width="28" height="28" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--client-text-secondary)' }}>
@@ -644,7 +675,7 @@ export default function SolicitarServicioPage() {
                       )}
                       {photosUploading && (
                         <div className="photo-add-btn" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <span style={{ color: '#F5C518', fontSize: '0.75rem', fontWeight: 600 }}>...</span>
+                          <span style={{ color: 'var(--panel-accent)', fontSize: '0.75rem', fontWeight: 600 }}>...</span>
                         </div>
                       )}
                     </div>
@@ -652,7 +683,7 @@ export default function SolicitarServicioPage() {
                   </div>
                 </div>
 
-                {photoError && <div role="alert" style={{ color: '#ef4444', fontSize: '0.8rem', marginBottom: 8 }}>{photoError}</div>}
+                {photoError && <div role="alert" style={{ color: 'var(--alert-error-text)', fontSize: '0.8rem', marginBottom: 8 }}>{photoError}</div>}
 
                 {/* Payment method */}
                 <div className="enviar-payment-pills">
@@ -732,13 +763,13 @@ export default function SolicitarServicioPage() {
                 </div>
 
                 {submitError && (
-                  <div style={{ margin: '4px 0 8px', padding: '8px 12px', borderRadius: 10, background: 'rgba(239,68,68,0.12)', color: 'var(--client-danger)', fontSize: '0.82rem', fontWeight: 600 }}>
+                  <div style={{ margin: '4px 0 8px', padding: '8px 12px', borderRadius: 10, background: 'var(--alert-error-bg)', color: 'var(--alert-error-text)', fontSize: '0.82rem', fontWeight: 600 }}>
                     ⚠️ {submitError}
                   </div>
                 )}
 
                 {!details.trim() && !audioBlob && (
-                  <div style={{ margin: '0 0 8px', padding: '9px 12px', borderRadius: 10, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: 'var(--client-danger)', fontSize: '0.8rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 7 }}>
+                  <div style={{ margin: '0 0 8px', padding: '9px 12px', borderRadius: 10, background: 'var(--alert-error-bg)', border: '1px solid var(--alert-error-border)', color: 'var(--alert-error-text)', fontSize: '0.8rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 7 }}>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}><path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
                     Describí el problema para poder enviar la solicitud
                   </div>

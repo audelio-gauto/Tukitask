@@ -44,6 +44,39 @@ test('client and worker panels use the same theme-aware navigation accent', asyn
   }
 });
 
+test('service category dialog keeps actions outside the two-column scrolling area', async () => {
+  const page = await read('src/app/cliente/servicio/page.tsx');
+  const css = await read('src/app/cliente/cliente.css');
+  assert.match(page, /<dialog[\s\S]*?aria-labelledby="servicio-category-title"[\s\S]*?onCancel=\{e => \{ e\.preventDefault\(\); setStep\(1\); \}\}/);
+  assert.match(page, /servicio-category-scroll[\s\S]*?servicio-category-grid[\s\S]*?servicio-category-actions[\s\S]*?disabled=\{!category\}/);
+  assert.match(css, /\.servicio-category-scroll\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(css, /\.servicio-category-dialog \.servicio-category-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(css, /\.servicio-category-dialog \.servicio-category-actions\s*\{[^}]*flex-shrink:\s*0/s);
+});
+
+test('service category dialog exposes selection and category loading errors', async () => {
+  const page = await read('src/app/cliente/servicio/page.tsx');
+  assert.match(page, /aria-pressed=\{genderPreference === pref\.key\}/);
+  assert.match(page, /aria-pressed=\{category === cat\.key\}/);
+  assert.match(page, /categoriesStatus === 'error'[^<]*<p[^>]*role="alert"/);
+  assert.match(page, /if \(!newCats\.find\(c => c\.key === category\)\) setCategory\(null\)/);
+});
+
+test('service request keeps all steps and address search readable in both themes', async () => {
+  const page = await read('src/app/cliente/servicio/page.tsx');
+  const css = await read('src/app/cliente/cliente.css');
+  assert.match(page, /className="enviar-page servicio-page"/);
+  assert.match(page, /className="enviar-search-overlay">/);
+  assert.doesNotMatch(page, /enviar-search-overlay" style=\{\{ background: '#fff' \}\}/);
+  assert.match(css, /\.servicio-page\s*\{[^}]*color-scheme:\s*dark/s);
+  assert.match(css, /\[data-theme="light"\] \.servicio-page\s*\{[^}]*color-scheme:\s*light/s);
+  assert.match(css, /\.servicio-page \.servicio-mode-btn\.active\s*\{[^}]*color:\s*var\(--panel-accent\)/s);
+  assert.match(css, /\.servicio-page \.servicio-summary-text\s*\{[^}]*color:\s*var\(--client-text\)/s);
+  assert.match(css, /\.servicio-page \.si-input-row,[\s\S]*?background:\s*var\(--client-input-bg\)/);
+  assert.match(css, /\.servicio-page \.enviar-pay-pill\.active\s*\{[^}]*color:\s*var\(--client-text\)/s);
+  assert.match(css, /\.servicio-page \.enviar-accordion-feedback\.error\s*\{[^}]*color:\s*var\(--alert-error-text\)/s);
+});
+
 test('shared headers preserve navigation and provide labeled controls', async () => {
   const client = await read('src/app/cliente/components/ClientScreenLayout.tsx');
   const worker = await read('src/app/driver/components/DriverScreenLayout.tsx');
