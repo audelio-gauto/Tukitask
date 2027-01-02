@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 
 const read = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
@@ -58,6 +59,44 @@ test('service steps use page content and a fixed action bar without obscuring it
   assert.match(css, /\.servicio-category-content \.servicio-category-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
   assert.match(css, /\.servicio-page \.servicio-action-bar\s*\{[^}]*position:\s*fixed;[^}]*bottom:\s*0/s);
   assert.match(css, /\.servicio-page \.enviar-page-body\s*\{[^}]*padding-bottom:\s*calc\(120px \+ env\(safe-area-inset-bottom,\s*0px\)\)/s);
+});
+
+test('selecting a remis reveals the trip details above the fixed action bar', async () => {
+  const page = await read('src/app/cliente/enviar/page.tsx');
+  assert.match(page, /if \(cat\.orderType === 'viaje'\) setRemisSelection\(n => n \+ 1\)/);
+  assert.match(page, /ref=\{tripDetailsRef\} className="enviar-contact-card"/);
+  assert.match(page, /ref=\{actionBarRef\} className="enviar-step-actions"/);
+
+  const effect = page.match(/useEffect\(\(\) => \{(\s*if \(!remisSelection[\s\S]*?)\}, \[remisSelection, orderType, showServicePicker\]\)/);
+  assert.ok(effect);
+  const runEffect = (overrides = {}) => {
+    const scrolls = [];
+    const context = {
+      remisSelection: 1,
+      showServicePicker: false,
+      orderType: 'viaje',
+      tripDetailsRef: { current: { getBoundingClientRect: () => ({ bottom: 500 }) } },
+      actionBarRef: { current: { getBoundingClientRect: () => ({ top: 400 }) } },
+      requestAnimationFrame: callback => { callback(); return 1; },
+      cancelAnimationFrame: () => {},
+      window: {
+        scrollBy: options => scrolls.push({ ...options }),
+        matchMedia: () => ({ matches: false }),
+      },
+      ...overrides,
+    };
+    runInNewContext(`(() => {${effect[1]}})()`, context);
+    return scrolls;
+  };
+
+  assert.deepEqual(runEffect(), [{ top: 116, behavior: 'smooth' }]);
+  assert.deepEqual(runEffect({ orderType: 'envio' }), []);
+  assert.deepEqual(runEffect({ showServicePicker: true }), []);
+  assert.deepEqual(runEffect({ remisSelection: 0 }), []);
+  assert.deepEqual(runEffect({ tripDetailsRef: { current: { getBoundingClientRect: () => ({ bottom: 380 }) } } }), []);
+  const reducedMotionScrolls = [];
+  runEffect({ window: { scrollBy: options => reducedMotionScrolls.push({ ...options }), matchMedia: () => ({ matches: true }) } });
+  assert.deepEqual(reducedMotionScrolls, [{ top: 116, behavior: 'instant' }]);
 });
 
 test('service categories expose selection and loading errors', async () => {

@@ -98,6 +98,27 @@ export default function EnviarPaquetePage() {
   const [showServicePicker, setShowServicePicker] = useState(true);
   const [offerSheetOpen, setOfferSheetOpen] = useState(false);
   const [paymentSheetOpen, setPaymentSheetOpen] = useState(false);
+  const [remisSelection, setRemisSelection] = useState(0);
+  const tripDetailsRef = useRef<HTMLDivElement>(null);
+  const actionBarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!remisSelection || showServicePicker || orderType !== 'viaje') return;
+    const frame = requestAnimationFrame(() => {
+      const details = tripDetailsRef.current;
+      const actionBar = actionBarRef.current;
+      if (!details || !actionBar) return;
+      const distance = details.getBoundingClientRect().bottom - actionBar.getBoundingClientRect().top + 16;
+      if (distance > 0) {
+        window.scrollBy({
+          top: distance,
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+        });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [remisSelection, orderType, showServicePicker]);
+
   type SavedPlace = { address: string; lat: string; lng: string };
   const [savedPlaces, setSavedPlaces] = useState<Record<'casa' | 'trabajo', SavedPlace | null>>({ casa: null, trabajo: null });
   useEffect(() => {
@@ -938,6 +959,7 @@ export default function EnviarPaquetePage() {
                       setOrderType(cat.orderType);
                       setShowServicePicker(false);
                       update('vehicleType', cat.vehicle);
+                      if (cat.orderType === 'viaje') setRemisSelection(n => n + 1);
                     }}
                   >
                     <span className="enviar-category-icon">
@@ -995,7 +1017,10 @@ export default function EnviarPaquetePage() {
                     setOrderType(tab.key);
                     setShowServicePicker(false);
                     if (tab.key === 'flete' && !['motocarro', 'camion2t'].includes(form.vehicleType)) update('vehicleType', 'motocarro');
-                    if (tab.key === 'viaje') update('vehicleType', 'auto');
+                    if (tab.key === 'viaje') {
+                      update('vehicleType', 'auto');
+                      setRemisSelection(n => n + 1);
+                    }
                   }}
                   className={`enviar-order-tab ${orderType === tab.key ? 'active' : ''}`}
                 >
@@ -1489,7 +1514,7 @@ export default function EnviarPaquetePage() {
                 </div>
                 )}
 
-                <div className="enviar-contact-card" style={{ marginTop: '0.75rem', background: 'var(--client-action-active)' }}>
+                <div ref={tripDetailsRef} className="enviar-contact-card" style={{ marginTop: '0.75rem', background: 'var(--client-action-active)' }}>
                   <div className="enviar-field">
                     <label className="enviar-field-label">
                       {orderType === 'viaje' ? 'Detalles del viaje' : orderType === 'flete' ? 'Detalles de la carga' : 'Detalles del envío'}
@@ -1647,7 +1672,7 @@ export default function EnviarPaquetePage() {
                     {submitError}
                   </div>
                 )}
-                <div className="enviar-step-actions">
+                <div ref={actionBarRef} className="enviar-step-actions">
                   {!showServicePicker && (
                     <div className="enviar-bolt-inline-actions">
                       <button type="button" className="enviar-bolt-option-btn" onClick={() => setOfferSheetOpen(true)}>
