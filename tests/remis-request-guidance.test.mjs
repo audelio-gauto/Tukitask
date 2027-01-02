@@ -140,6 +140,29 @@ test('a manually edited offer survives later base and dynamic price updates', as
   assert.match(page, /onChange=\{e => updateOfferPrice\(/);
 });
 
+test('accepted driver offer atomically expires competing immediate offers', async () => {
+  const migration = await read('sql/migrations/131_atomic_driver_offer_exclusivity.sql');
+  assert.match(migration, /pg_advisory_xact_lock\(hashtext\(v_offer\.driver_email\)\)/);
+  assert.match(migration, /AND o\.date_scheduled IS NULL/);
+  assert.match(migration, /SET status = 'expired', updated_at = now\(\)/);
+  assert.match(migration, /AND COALESCE\(other_order\.order_type, 'envio'\) <> 'mandadito'/);
+  assert.doesNotMatch(migration, /SET status = 'expired'[\s\S]*scheduled service/i);
+
+  const api = await read('src/app/api/orders/offers/route.ts');
+  assert.doesNotMatch(api, /El conductor ya está en otro servicio/);
+  assert.match(api, /The PostgreSQL RPC serializes acceptance by driver/);
+
+  const page = await read('src/app/cliente/page.tsx');
+  assert.match(page, /event: 'UPDATE'.*table: 'driver_offers'/);
+  assert.match(page, /tuki-offer-change/);
+
+  const toast = await read('src/app/cliente/components/OfferIncomingToast.tsx');
+  assert.match(toast, /Remove offers already accepted\/rejected\/expired/);
+  assert.match(toast, /liveEnvioIds\.has\(visibleOffer\.offerId\)/);
+  assert.match(toast, /liveServicioIds\.has\(visibleOffer\.offerId\)/);
+  assert.match(toast, /window\.addEventListener\('tuki-offer-change'/);
+});
+
 test('remis promo uses the ride amount and remains compatible with envio promos', async () => {
   const page = await read('src/app/cliente/enviar/page.tsx');
   assert.match(page, /body: JSON\.stringify\(\{ code: promoCode\.trim\(\), order_amount: offerPrice \|\| suggestedPrice, order_type: orderType \}\)/);

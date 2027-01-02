@@ -685,6 +685,14 @@ export default function ClienteHomePage() {
             loadAll();
             window.dispatchEvent(new Event('tuki-offer-insert'));
           })
+          .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'driver_offers',       filter: `client_email=eq.${email}` } as never, () => {
+            loadAll();
+            window.dispatchEvent(new Event('tuki-offer-change'));
+          })
+          .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'driver_offers',       filter: `client_email=eq.${email}` } as never, () => {
+            loadAll();
+            window.dispatchEvent(new Event('tuki-offer-change'));
+          })
           // tecnico_job_offers now has client_email column (migration 027) — filter server-side
           .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'tecnico_job_offers',  filter: `client_email=eq.${email}` } as never, (payload: { new?: { id?: string } }) => {
             const offerId = payload?.new?.id;

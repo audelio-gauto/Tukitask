@@ -370,15 +370,8 @@ export async function PATCH(req: Request) {
   }
 
   if (action === 'accept') {
-    // El conductor de la oferta no puede tener otro servicio inmediato en curso
-    const { data: offerRow } = await supabaseServer.from('driver_offers').select('driver_email, order_id').eq('id', offer_id).maybeSingle();
-    if (offerRow?.driver_email) {
-      const { data: ord } = await supabaseServer.from('orders').select('date_scheduled').eq('id', offerRow.order_id).maybeSingle();
-      if (!ord?.date_scheduled && await driverHasActiveService(String(offerRow.driver_email))) {
-        return NextResponse.json({ error: 'El conductor ya está en otro servicio. Elegí otra oferta.' }, { status: 409 });
-      }
-    }
-    // Single atomic RPC — prevents double-acceptance race conditions via FOR UPDATE lock
+    // The PostgreSQL RPC serializes acceptance by driver and transactionally
+    // expires competing offers after the first client wins.
     const { data, error } = await supabaseServer.rpc('accept_offer', {
       p_offer_id:    offer_id,
       p_client_email: user.email,

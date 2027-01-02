@@ -87,6 +87,8 @@ export default function OfferIncomingToast({ email }: Props) {
 
   // The offer currently shown in the popup (null = hidden)
   const [currentOffer, setCurrentOffer] = useState<PendingOffer | null>(null);
+  const currentOfferRef = useRef<PendingOffer | null>(null);
+  currentOfferRef.current = currentOffer;
   // Set of offer IDs already seen (to avoid re-triggering)
   const seenIds = useRef<Set<string>>(new Set());
   // Sound loop interval
@@ -150,12 +152,17 @@ export default function OfferIncomingToast({ email }: Props) {
   /* ─── Polling ──────────────────────────────────────────────────────────── */
   const poll = useCallback(async () => {
     if (!email) return;
+    const liveEnvioIds = new Set<string>();
+    const liveServicioIds = new Set<string>();
+    let envioPollOk = false;
+    let servicioPollOk = false;
 
     /* -- ENVÍOS: pending/negotiating orders → fetch driver offers -- */
     try {
       const ordersRes = await authFetch(`/api/orders?client_email=${encodeURIComponent(email)}`);
       if (ordersRes.ok) {
-        const orders: any[] = await ordersRes.json();
+        envioPollOk = true;
+        const orders: Array<{ id: string; status: string; delivery_address?: string | null }> = await ordersRes.json();
         const active = Array.isArray(orders)
           ? orders.filter(o => o.status === 'pending' || o.status === 'negotiating')
           : [];
@@ -163,9 +170,10 @@ export default function OfferIncomingToast({ email }: Props) {
         for (const order of active) {
           const offersRes = await authFetch(`/api/orders/offers?order_id=${order.id}`);
           if (!offersRes.ok) continue;
-          const rawOffers: any[] = await offersRes.json();
+          const rawOffers: Array<{ id: string; status: string; amount: number; driver_name?: string | null; driver_photo?: string | null }> = await offersRes.json();
           const pending = Array.isArray(rawOffers) ? rawOffers.filter(o => o.status === 'pending') : [];
           for (const o of pending) {
+            liveEnvioIds.add(o.id);
             enqueue({
               type: 'envio',
               orderId: order.id,
@@ -184,15 +192,17 @@ export default function OfferIncomingToast({ email }: Props) {
     try {
       const jobsRes = await authFetch(`/api/tecnico/jobs?client_active=true&client_email=${encodeURIComponent(email)}`);
       if (jobsRes.ok) {
-        const jobs: any[] = await jobsRes.json();
+        servicioPollOk = true;
+        const jobs: Array<{ id: string; status: string; address?: string | null; service_type?: string | null }> = await jobsRes.json();
         const pending = Array.isArray(jobs) ? jobs.filter(j => j.status === 'pending') : [];
         for (const job of pending) {
           const offersRes = await authFetch(`/api/tecnico/jobs?job_offers=${job.id}`);
           if (!offersRes.ok) continue;
-          const rawOffers: any[] = await offersRes.json();
+          const rawOffers: Array<{ id: string; status: string; proposed_price: number; tecnico_name?: string | null; tecnico_email?: string | null; tecnico_photo?: string | null }> = await offersRes.json();
           if (!Array.isArray(rawOffers)) continue;
           for (const o of rawOffers) {
             if (o.status !== 'pending') continue;
+            liveServicioIds.add(o.id);
             enqueue({
               type: 'servicio',
               orderId: job.id,
@@ -207,7 +217,29 @@ export default function OfferIncomingToast({ email }: Props) {
         }
       }
     } catch { /* network error — silent */ }
-  }, [email, enqueue]);
+
+    // Remove offers already accepted/rejected/expired from both the visible
+    // sheet and its queue. Failed polls are ignored to avoid hiding live offers.
+    queue.current = queue.current.filter((offer) =>
+      (offer.type === 'envio' && envioPollOk)
+        ? liveEnvioIds.has(offer.offerId)
+        : (offer.type === 'servicio' && servicioPollOk)
+          ? liveServicioIds.has(offer.offerId)
+          : true
+    );
+    const visibleOffer = currentOfferRef.current;
+    if (visibleOffer) {
+      const remains = visibleOffer.type === 'envio'
+        ? !envioPollOk || liveEnvioIds.has(visibleOffer.offerId)
+        : !servicioPollOk || liveServicioIds.has(visibleOffer.offerId);
+      if (!remains) {
+        const next = queue.current.shift() ?? null;
+        setCurrentOffer(next);
+        if (next) startSound();
+        else stopSound();
+      }
+    }
+  }, [email, enqueue, startSound, stopSound]);
 
   useEffect(() => {
     if (!email) return;
@@ -218,11 +250,14 @@ export default function OfferIncomingToast({ email }: Props) {
     // Listen to window event dispatched by cliente/page.tsx when a new offer arrives
     // This avoids opening a duplicate Supabase Realtime channel for the same tables
     const onOfferInsert = () => poll();
+    const onOfferChange = () => poll();
     window.addEventListener('tuki-offer-insert', onOfferInsert);
+    window.addEventListener('tuki-offer-change', onOfferChange);
 
     return () => {
       clearInterval(iv);
       window.removeEventListener('tuki-offer-insert', onOfferInsert);
+      window.removeEventListener('tuki-offer-change', onOfferChange);
       stopSound();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
