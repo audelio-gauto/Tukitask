@@ -99,6 +99,66 @@ test('selecting a remis reveals the trip details above the fixed action bar', as
   assert.deepEqual(reducedMotionScrolls, [{ top: 116, behavior: 'instant' }]);
 });
 
+test('remis suggestions preserve the message and never exceed the server limit', async () => {
+  const page = await read('src/app/cliente/enviar/page.tsx');
+  const addSuggestion = page.match(/const addTripSuggestion = \(suggestion: string\) => \{([\s\S]*?)\n  \};/);
+  assert.ok(addSuggestion);
+  assert.match(page, /TRIP_NOTE_MAX_LENGTH = 1000/);
+  assert.match(page, /maxLength=\{TRIP_NOTE_MAX_LENGTH\}/);
+  assert.match(page, /orderType === 'viaje' && form\.instructions\.length > TRIP_NOTE_MAX_LENGTH/);
+  assert.match(page, /instructions: form\.instructions/);
+  assert.match(page, /aria-describedby="trip-note-help trip-note-count"/);
+
+  let form = { instructions: 'Espero en la entrada', other: 'conservar' };
+  const add = runInNewContext(`(suggestion => {${addSuggestion[1]}})`, {
+    setForm: update => { form = update(form); },
+    TRIP_NOTE_MAX_LENGTH: 1000,
+  });
+  add('Llevo equipaje');
+  assert.equal(form.instructions, 'Espero en la entrada\nLlevo equipaje');
+  assert.equal(form.other, 'conservar');
+  add('Llevo equipaje');
+  assert.equal(form.instructions, 'Espero en la entrada\nLlevo equipaje');
+  form = { instructions: 'a'.repeat(999) };
+  add('Llevo equipaje');
+  assert.equal(form.instructions, 'a'.repeat(999));
+  form = { instructions: '' };
+  add('Llevo equipaje');
+  assert.equal(form.instructions, 'Llevo equipaje');
+});
+
+test('editing a remis note keeps it above the keyboard and action bar', async () => {
+  const page = await read('src/app/cliente/enviar/page.tsx');
+  const effect = page.match(/useEffect\(\(\) => \{(\s*if \(!editingTripNote[\s\S]*?)\}, \[editingTripNote, orderType\]\)/);
+  assert.ok(effect);
+  const runEffect = ({ viewportBottom = 500, barTop = 400, noteBottom = 450, focused = true } = {}) => {
+    const scrolls = [];
+    const note = { getBoundingClientRect: () => ({ bottom: noteBottom }) };
+    const viewport = { offsetTop: 0, height: viewportBottom, addEventListener() {}, removeEventListener() {} };
+    const context = {
+      editingTripNote: true,
+      orderType: 'viaje',
+      tripNoteRef: { current: note },
+      actionBarRef: { current: { getBoundingClientRect: () => ({ top: barTop, bottom: barTop + 100 }) } },
+      document: { activeElement: focused ? note : null },
+      window: {
+        visualViewport: viewport,
+        addEventListener() {},
+        removeEventListener() {},
+        scrollBy: options => scrolls.push({ ...options }),
+      },
+      requestAnimationFrame: callback => { callback(); return 1; },
+      cancelAnimationFrame() {},
+    };
+    runInNewContext(`(() => {${effect[1]}})()`, context);
+    return scrolls;
+  };
+  assert.deepEqual(runEffect(), [{ top: 66, behavior: 'instant' }]);
+  assert.deepEqual(runEffect({ viewportBottom: 300, barTop: 700 }), [{ top: 166, behavior: 'instant' }]);
+  assert.deepEqual(runEffect({ noteBottom: 350 }), []);
+  assert.deepEqual(runEffect({ focused: false }), []);
+});
+
 test('service categories expose selection and loading errors', async () => {
   const page = await read('src/app/cliente/servicio/page.tsx');
   assert.match(page, /aria-pressed=\{genderPreference === pref\.key\}/);

@@ -2510,6 +2510,69 @@
   box-shadow: 0 1px 6px rgba(0,0,0,0.04);
   margin-bottom: 0.75rem;
 }
+.enviar-page-remis .enviar-contact-card {
+  border-radius: 16px;
+  padding: 14px;
+}
+.enviar-trip-note {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.enviar-trip-note-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.enviar-trip-note-heading label {
+  color: var(--client-text);
+  font-size: 0.95rem;
+  font-weight: 800;
+}
+.enviar-trip-note-heading span,
+.enviar-trip-note-help,
+.enviar-trip-note-count {
+  color: var(--client-text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+.enviar-trip-note-help { margin: 0; }
+.enviar-trip-note .enviar-field-textarea {
+  box-sizing: border-box;
+  min-height: 76px;
+  font-size: 1rem;
+}
+.enviar-trip-note .enviar-field-textarea:focus {
+  border-color: var(--panel-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--panel-accent) 20%, transparent);
+}
+.enviar-trip-note-count { text-align: right; }
+.enviar-trip-note-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.enviar-trip-note-suggestions button {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--client-border);
+  border-radius: 999px;
+  background: var(--client-input-bg);
+  color: var(--client-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.enviar-trip-note-suggestions button:focus-visible {
+  outline: 2px solid var(--panel-accent);
+  outline-offset: 2px;
+}
+.enviar-trip-note-suggestions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .enviar-contact-header {
   display: flex;
   align-items: center;

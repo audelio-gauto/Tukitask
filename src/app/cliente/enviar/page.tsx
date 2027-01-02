@@ -16,6 +16,8 @@ const LocationPicker = dynamic(() => import('../components/LocationPicker'), { s
 const RoutePreviewMap = dynamic(() => import('../components/RoutePreviewMap'), { ssr: false });
 
 const NO_NEARBY_DRIVERS: Array<{ vehicle_type: string; lat: number; lng: number }> = [];
+const TRIP_NOTE_MAX_LENGTH = 1000;
+const TRIP_NOTE_SUGGESTIONS = ['Llevo equipaje', 'Viajo con mascota', 'Somos 2 pasajeros'];
 
 const vehicleTypes = [
   { value: 'moto', label: 'Moto', sub: 'Paquetes pequeños', icon: 'bolt', priceHint: 'Más económico' },
@@ -99,7 +101,9 @@ export default function EnviarPaquetePage() {
   const [offerSheetOpen, setOfferSheetOpen] = useState(false);
   const [paymentSheetOpen, setPaymentSheetOpen] = useState(false);
   const [remisSelection, setRemisSelection] = useState(0);
+  const [editingTripNote, setEditingTripNote] = useState(false);
   const tripDetailsRef = useRef<HTMLDivElement>(null);
+  const tripNoteRef = useRef<HTMLTextAreaElement>(null);
   const actionBarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -118,6 +122,34 @@ export default function EnviarPaquetePage() {
     });
     return () => cancelAnimationFrame(frame);
   }, [remisSelection, orderType, showServicePicker]);
+
+  useEffect(() => {
+    if (!editingTripNote || orderType !== 'viaje') return;
+    const viewport = window.visualViewport;
+    let frame = 0;
+    const revealNote = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const note = tripNoteRef.current;
+        if (!note || document.activeElement !== note) return;
+        const viewportBottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+        const bar = actionBarRef.current?.getBoundingClientRect();
+        const visibleBottom = bar && bar.top < viewportBottom && bar.bottom > 0
+          ? Math.min(viewportBottom, bar.top)
+          : viewportBottom;
+        const distance = note.getBoundingClientRect().bottom - visibleBottom + 16;
+        if (distance > 0) window.scrollBy({ top: distance, behavior: 'instant' });
+      });
+    };
+    viewport?.addEventListener('resize', revealNote);
+    window.addEventListener('resize', revealNote);
+    revealNote();
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport?.removeEventListener('resize', revealNote);
+      window.removeEventListener('resize', revealNote);
+    };
+  }, [editingTripNote, orderType]);
 
   type SavedPlace = { address: string; lat: string; lng: string };
   const [savedPlaces, setSavedPlaces] = useState<Record<'casa' | 'trabajo', SavedPlace | null>>({ casa: null, trabajo: null });
@@ -428,6 +460,13 @@ export default function EnviarPaquetePage() {
     : 'Solicitar';
 
   const update = (field: string, value: string) => setForm(prev => ({ ...prev, [field]: value }));
+  const addTripSuggestion = (suggestion: string) => {
+    setForm(prev => {
+      if (prev.instructions.split('\n').includes(suggestion)) return prev;
+      const instructions = prev.instructions ? `${prev.instructions}\n${suggestion}` : suggestion;
+      return instructions.length <= TRIP_NOTE_MAX_LENGTH ? { ...prev, instructions } : prev;
+    });
+  };
 
   // Editable offer price — initialized from suggestedPrice
   const [offerPrice, setOfferPrice] = useState(0);
@@ -552,6 +591,9 @@ export default function EnviarPaquetePage() {
     if (!form.pickupAddress.trim()) { setSubmitError('Dirección de recogida requerida'); return; }
     if (!firstStop.address.trim()) { setSubmitError('Dirección de entrega requerida'); return; }
     if (!selectedAvailability.available) { setSubmitError(selectedAvailability.label); return; }
+    if (orderType === 'viaje' && form.instructions.length > TRIP_NOTE_MAX_LENGTH) {
+      setSubmitError('El mensaje para el conductor no puede superar los 1000 caracteres'); return;
+    }
     if (orderType === 'mandadito' && !shoppingList?.trim()) {
       setSubmitError('Para mandaditos debes escribir qué debe comprar el mensajero'); return;
     }
@@ -1514,18 +1556,60 @@ export default function EnviarPaquetePage() {
                 </div>
                 )}
 
-                <div ref={tripDetailsRef} className="enviar-contact-card" style={{ marginTop: '0.75rem', background: 'var(--client-action-active)' }}>
-                  <div className="enviar-field">
+                <div ref={tripDetailsRef} className="enviar-contact-card" style={{ marginTop: '0.75rem', background: orderType === 'viaje' ? 'var(--client-surface)' : 'var(--client-action-active)' }}>
+                  {orderType === 'viaje' ? (
+                    <div className="enviar-trip-note">
+                      <div className="enviar-trip-note-heading">
+                        <label htmlFor="trip-note">Mensaje para el conductor</label>
+                        <span>Opcional</span>
+                      </div>
+                      <p id="trip-note-help" className="enviar-trip-note-help">Se envía junto con tu solicitud; no es un chat.</p>
+                      <textarea
+                        ref={tripNoteRef}
+                        id="trip-note"
+                        className="enviar-field-textarea"
+                        placeholder="Ej.: Te espero en la entrada principal"
+                        value={form.instructions}
+                        onChange={e => update('instructions', e.target.value)}
+                        onFocus={() => setEditingTripNote(true)}
+                        onBlur={() => setEditingTripNote(false)}
+                        maxLength={TRIP_NOTE_MAX_LENGTH}
+                        aria-invalid={form.instructions.length > TRIP_NOTE_MAX_LENGTH}
+                        aria-describedby="trip-note-help trip-note-count"
+                        rows={2}
+                      />
+                      <div id="trip-note-count" className="enviar-trip-note-count">
+                        {form.instructions.length > TRIP_NOTE_MAX_LENGTH
+                          ? `Eliminá ${form.instructions.length - TRIP_NOTE_MAX_LENGTH} caracteres para continuar`
+                          : `${TRIP_NOTE_MAX_LENGTH - form.instructions.length} caracteres disponibles`}
+                      </div>
+                      <div className="enviar-trip-note-suggestions" role="group" aria-label="Agregar una sugerencia al mensaje">
+                        {TRIP_NOTE_SUGGESTIONS.map(suggestion => {
+                          const added = form.instructions.split('\n').includes(suggestion);
+                          const fits = form.instructions.length + (form.instructions ? 1 : 0) + suggestion.length <= TRIP_NOTE_MAX_LENGTH;
+                          return (
+                            <button
+                              key={suggestion}
+                              type="button"
+                              disabled={added || !fits}
+                              title={added ? 'Ya agregado' : !fits ? 'No hay espacio suficiente en el mensaje' : undefined}
+                              onClick={() => addTripSuggestion(suggestion)}
+                            >
+                              {added ? '✓ ' : '+ '}{suggestion}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : <div className="enviar-field">
                     <label className="enviar-field-label">
-                      {orderType === 'viaje' ? 'Detalles del viaje' : orderType === 'flete' ? 'Detalles de la carga' : 'Detalles del envío'}
+                      {orderType === 'flete' ? 'Detalles de la carga' : 'Detalles del envío'}
                       <span style={{ fontWeight: 400, textTransform: 'none', color: 'var(--client-text-secondary)' }}> (opcional)</span>
                     </label>
                     <textarea
                       className="enviar-field-textarea"
                       placeholder={
-                        orderType === 'viaje'
-                          ? 'Ej.: cantidad de pasajeros, equipaje o si viajás con mascota'
-                          : orderType === 'flete'
+                        orderType === 'flete'
                             ? 'Ej.: muebles, cantidad aproximada, tamaño o ayuda para cargar'
                             : 'Ej.: qué contiene, tamaño aproximado o dónde entregar el paquete'
                       }
@@ -1533,7 +1617,7 @@ export default function EnviarPaquetePage() {
                       onChange={e => update('instructions', e.target.value)}
                       rows={2}
                     />
-                  </div>
+                  </div>}
                 </div>
 
                 {/* Extras: Programar + Promo — accordion colapsable */}
