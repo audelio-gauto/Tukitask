@@ -1798,7 +1798,7 @@ export default function EnviarPaquetePage() {
                   </button>
                 </div>
 
-                <div style={{ height: '1rem' }} />
+                {orderType !== 'viaje' && <div style={{ height: '1rem' }} />}
               </>
             )}
 

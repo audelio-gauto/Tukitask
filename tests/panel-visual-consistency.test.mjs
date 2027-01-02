@@ -99,6 +99,15 @@ test('selecting a remis reveals the trip details above the fixed action bar', as
   assert.deepEqual(reducedMotionScrolls, [{ top: 116, behavior: 'instant' }]);
 });
 
+test('remis panel spans the viewport and keeps its action bar in the content flow', async () => {
+  const page = await read('src/app/cliente/enviar/page.tsx');
+  const css = await read('src/app/cliente/cliente.css');
+  assert.match(css, /\.enviar-page-bolt\.enviar-page-remis \.enviar-page-body\s*\{[^}]*max-width:\s*none;[^}]*padding:\s*0 var\(--enviar-edge-right\) 0 var\(--enviar-edge-left\)/s);
+  assert.match(css, /\.enviar-page-bolt\.enviar-page-remis \.enviar-page-body::before\s*\{[^}]*left:\s*0;[^}]*right:\s*0/s);
+  assert.match(css, /\.enviar-page-bolt\.enviar-page-remis \.enviar-step-actions:has\(\.enviar-submit-final\)\s*\{[^}]*position:\s*sticky;[^}]*width:\s*calc\(100% \+ var\(--enviar-edge-left\) \+ var\(--enviar-edge-right\)\)/s);
+  assert.match(page, /orderType !== 'viaje' && <div style=\{\{ height: '1rem' \}\}/);
+});
+
 test('remis suggestions preserve the message and never exceed the server limit', async () => {
   const page = await read('src/app/cliente/enviar/page.tsx');
   const addSuggestion = page.match(/const addTripSuggestion = \(suggestion: string\) => \{([\s\S]*?)\n  \};/);
