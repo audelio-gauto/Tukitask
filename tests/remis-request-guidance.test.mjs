@@ -5,63 +5,104 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 
 const read = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
-const source = await read('src/app/cliente/enviar/tripRequest.ts');
+const source = await read('src/app/cliente/enviar/serviceRequest.ts');
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
-const { tripRequestIssue } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+const { serviceRequestIssue } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
 
 const ready = {
+  orderType: 'viaje',
   pickupAddress: 'Origen',
   hasPickupCoordinates: true,
   pickupLoading: false,
-  stops: [{ address: 'Destino' }],
+  stops: [{ address: 'Destino', receiverPhone: '' }],
   availability: { available: true, label: '3 min' },
   lookupStatus: 'ready',
   offerPrice: 10000,
+  senderContact: '',
+  senderPhone: '',
+  shoppingList: '',
   noteLength: 0,
   noteMaxLength: 1000,
 };
 
 test('remis guidance identifies missing origin and the specific missing stop', () => {
-  assert.equal(tripRequestIssue({ ...ready, pickupAddress: ' ' }).kind, 'pickup');
-  assert.equal(tripRequestIssue({ ...ready, hasPickupCoordinates: false }).kind, 'pickup');
-  assert.equal(tripRequestIssue({ ...ready, pickupAddress: '', pickupLoading: true }).message, 'Detectando tu ubicación…');
-  assert.deepEqual(tripRequestIssue({ ...ready, stops: [{ address: 'A' }, { address: ' ' }] }), {
+  assert.equal(serviceRequestIssue({ ...ready, pickupAddress: ' ' }).kind, 'pickup');
+  assert.equal(serviceRequestIssue({ ...ready, hasPickupCoordinates: false }).kind, 'pickup');
+  assert.equal(serviceRequestIssue({ ...ready, pickupAddress: '', pickupLoading: true }).message, 'Detectando tu ubicación…');
+  assert.deepEqual(serviceRequestIssue({ ...ready, stops: [{ address: 'A' }, { address: ' ' }] }), {
     kind: 'stop', index: 1, message: 'Elegí la dirección de la parada 2.',
   });
-  assert.equal(tripRequestIssue({ ...ready, stops: [] }).index, 0);
+  assert.equal(serviceRequestIssue({ ...ready, stops: [] }).index, 0);
 });
 
 test('remis guidance distinguishes loading, lookup errors, and no drivers', () => {
   const unavailable = { available: false, label: 'Buscando conductores…' };
-  assert.deepEqual(tripRequestIssue({ ...ready, availability: unavailable, lookupStatus: 'loading' }), {
+  assert.deepEqual(serviceRequestIssue({ ...ready, availability: unavailable, lookupStatus: 'loading' }), {
     kind: 'availability', message: 'Buscando conductores…', retry: false,
   });
-  assert.deepEqual(tripRequestIssue({
+  assert.deepEqual(serviceRequestIssue({
     ...ready, availability: { available: false, label: 'No se pudo comprobar disponibilidad' }, lookupStatus: 'error',
   }), { kind: 'availability', message: 'No se pudo comprobar disponibilidad', retry: true });
-  assert.deepEqual(tripRequestIssue({ ...ready, availability: unavailable }), {
+  assert.deepEqual(serviceRequestIssue({ ...ready, availability: unavailable }), {
     kind: 'availability', message: 'No hay conductores disponibles para este móvil por ahora.', retry: true,
   });
 });
 
 test('remis guidance requires a positive finite offer and respects the note limit', () => {
   for (const offerPrice of [0, -1, Infinity, NaN]) {
-    assert.equal(tripRequestIssue({ ...ready, offerPrice }).kind, 'offer');
+    assert.equal(serviceRequestIssue({ ...ready, offerPrice }).kind, 'offer');
   }
-  assert.equal(tripRequestIssue({ ...ready, noteLength: 1001 }).kind, 'note');
-  assert.equal(tripRequestIssue({ ...ready, noteLength: 1000 }), null);
+  assert.equal(serviceRequestIssue({ ...ready, noteLength: 1001 }).kind, 'note');
+  assert.equal(serviceRequestIssue({ ...ready, noteLength: 1000 }), null);
 });
 
-test('remis guidance uses the existing controls and guarded availability refresh', async () => {
+test('delivery and freight retain required sender and optional receiver validation', () => {
+  for (const orderType of ['envio', 'flete']) {
+    const request = { ...ready, orderType };
+    assert.equal(serviceRequestIssue(request).kind, 'sender');
+    assert.equal(serviceRequestIssue({ ...request, senderContact: 'Ana', senderPhone: '123' }).kind, 'sender');
+    const withSender = { ...request, senderContact: 'Ana', senderPhone: '+595 981 123456' };
+    assert.equal(serviceRequestIssue(withSender), null);
+    assert.equal(serviceRequestIssue({ ...withSender, noteLength: 1001 }).kind, 'note');
+    assert.deepEqual(serviceRequestIssue({
+      ...withSender,
+      stops: [{ address: 'A', receiverPhone: '' }, { address: 'B', receiverPhone: '123' }],
+    }), { kind: 'receiver', message: 'Revisá el teléfono de quien recibe en la parada 2.' });
+    assert.equal(serviceRequestIssue({
+      ...withSender, stops: [{ address: 'Destino', receiverPhone: '0981-123-456' }],
+    }), null);
+  }
+  assert.equal(serviceRequestIssue({ ...ready, senderPhone: '123' }).kind, 'sender');
+  assert.equal(serviceRequestIssue({ ...ready, stops: [{ address: 'A', receiverPhone: '123' }] }).kind, 'receiver');
+  assert.equal(serviceRequestIssue({ ...ready, orderType: 'mandadito' }).kind, 'shopping');
+});
+
+test('service guidance uses the existing controls and guarded availability refresh', async () => {
   const page = await read('src/app/cliente/enviar/page.tsx');
   assert.match(page, /if \(loading\) \{ refreshRequested = true; return; \}/);
   assert.match(page, /const retry = \(\) => \{[\s\S]*?status: 'loading'[\s\S]*?void load\(\)/);
   assert.match(page, /retryDriverLookupRef\.current === retry/);
-  assert.match(page, /orderType === 'viaje' && !showServicePicker\s*\?\s*tripRequestIssue/);
-  assert.match(page, /disabled=\{sending \|\| offerPrice <= 0 \|\| !selectedAvailability\.available \|\| Boolean\(tripIssue\)\}/);
-  assert.match(page, /tripIssue\.kind === 'stop'\) openSearch\(`stop_\$\{tripIssue\.index\}`\)/);
-  assert.match(page, /tripIssue\.kind === 'offer'\) setOfferSheetOpen\(true\)/);
+  assert.match(page, /!showServicePicker\s*\?\s*serviceRequestIssue/);
+  assert.match(page, /disabled=\{sending \|\| offerPrice <= 0 \|\| !selectedAvailability\.available \|\| Boolean\(requestIssue\)\}/);
+  assert.match(page, /requestIssue\.kind === 'stop'\) openSearch\(`stop_\$\{requestIssue\.index\}`\)/);
+  assert.match(page, /requestIssue\.kind === 'offer'\) setOfferSheetOpen\(true\)/);
+  assert.match(page, /requestIssue\.kind === 'sender'\) setSenderOpen\(true\)/);
+  assert.match(page, /else setReceiverOpen\(true\)/);
   assert.match(page, /el conductor puede aceptarla o proponer otro monto/i);
+});
+
+test('availability notice considers freight vehicles as well as cars and motorcycles', async () => {
+  const page = await read('src/app/cliente/enviar/page.tsx');
+  const condition = page.match(/: (!serviceCategories\.some\(cat => vehicleAvailability\(driverLookupStatus, nearbyEta\[cat\.vehicle\]\)\.available\)) \?/);
+  assert.ok(condition);
+  const noAvailableService = runInNewContext(`(nearbyEta => ${condition[1]})`, {
+    serviceCategories: [{ vehicle: 'auto' }, { vehicle: 'moto' }, { vehicle: 'motocarro' }, { vehicle: 'camion2t' }],
+    driverLookupStatus: 'ready',
+    vehicleAvailability: (_status, eta) => ({ available: eta != null }),
+  });
+  assert.equal(noAvailableService({ motocarro: 5 }), false);
+  assert.equal(noAvailableService({ camion2t: 8 }), false);
+  assert.equal(noAvailableService({}), true);
 });
 
 test('retry queues behind an active lookup and ignores results after cleanup', async () => {

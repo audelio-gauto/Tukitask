@@ -10,15 +10,36 @@ import { haversineKm, nearestNeighborSort } from '@/lib/geo';
 import { Icon } from '@/components/Icon';
 import SearchingDriver from '../components/SearchingDriver';
 import { vehicleAvailability, type DriverLookupStatus } from './vehicleAvailability';
-import { tripRequestIssue } from './tripRequest';
+import { isValidContactPhone, serviceRequestIssue } from './serviceRequest';
 
 const MapboxSearch = dynamic(() => import('../components/MapboxSearch'), { ssr: false });
 const LocationPicker = dynamic(() => import('../components/LocationPicker'), { ssr: false });
 const RoutePreviewMap = dynamic(() => import('../components/RoutePreviewMap'), { ssr: false });
 
 const NO_NEARBY_DRIVERS: Array<{ vehicle_type: string; lat: number; lng: number }> = [];
-const TRIP_NOTE_MAX_LENGTH = 1000;
-const TRIP_NOTE_SUGGESTIONS = ['Llevo equipaje', 'Viajo con mascota', 'Somos 2 pasajeros'];
+const SERVICE_NOTE_MAX_LENGTH = 1000;
+const SERVICE_NOTES = {
+  viaje: {
+    placeholder: 'Ej.: Te espero en la entrada principal',
+    suggestions: ['Llevo equipaje', 'Viajo con mascota', 'Somos 2 pasajeros'],
+  },
+  envio: {
+    placeholder: 'Ej.: Paquete pequeño; entregar en recepción',
+    suggestions: ['Paquete frágil', 'Llamar antes de entregar', 'Retirar en recepción'],
+  },
+  flete: {
+    placeholder: 'Ej.: Muebles, tamaño aproximado y ayuda necesaria para cargar',
+    suggestions: ['Necesito ayuda para cargar', 'Hay escaleras', 'Carga frágil'],
+  },
+  mandadito: {
+    placeholder: 'Ej.: Llamar si algún producto no está disponible',
+    suggestions: ['Llamar si no hay stock', 'Entregar en portería'],
+  },
+} as const;
+const REMIS_MOTO_NOTE = {
+  placeholder: 'Ej.: Te espero en la entrada principal',
+  suggestions: ['Llevo mochila', 'Te espero en la entrada', 'Necesito casco'],
+} as const;
 
 const vehicleTypes = [
   { value: 'moto', label: 'Moto', sub: 'Paquetes pequeños', icon: 'bolt', priceHint: 'Más económico' },
@@ -101,17 +122,20 @@ export default function EnviarPaquetePage() {
   const [showServicePicker, setShowServicePicker] = useState(true);
   const [offerSheetOpen, setOfferSheetOpen] = useState(false);
   const [paymentSheetOpen, setPaymentSheetOpen] = useState(false);
-  const [remisSelection, setRemisSelection] = useState(0);
-  const [editingTripNote, setEditingTripNote] = useState(false);
-  const tripDetailsRef = useRef<HTMLDivElement>(null);
-  const tripNoteRef = useRef<HTMLTextAreaElement>(null);
+  const [serviceSelection, setServiceSelection] = useState(0);
+  const [editingServiceNote, setEditingServiceNote] = useState(false);
+  const serviceDetailsRef = useRef<HTMLDivElement>(null);
+  const serviceNoteRef = useRef<HTMLTextAreaElement>(null);
+  const senderRef = useRef<HTMLDivElement>(null);
+  const receiverRef = useRef<HTMLDivElement>(null);
+  const shoppingListRef = useRef<HTMLTextAreaElement>(null);
   const actionBarRef = useRef<HTMLDivElement>(null);
   const submitErrorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!remisSelection || showServicePicker || orderType !== 'viaje') return;
+    if (!serviceSelection || showServicePicker) return;
     const frame = requestAnimationFrame(() => {
-      const details = tripDetailsRef.current;
+      const details = serviceDetailsRef.current;
       const actionBar = actionBarRef.current;
       if (!details || !actionBar) return;
       const distance = details.getBoundingClientRect().bottom - actionBar.getBoundingClientRect().top + 16;
@@ -123,16 +147,16 @@ export default function EnviarPaquetePage() {
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [remisSelection, orderType, showServicePicker]);
+  }, [serviceSelection, showServicePicker]);
 
   useEffect(() => {
-    if (!editingTripNote || orderType !== 'viaje') return;
+    if (!editingServiceNote) return;
     const viewport = window.visualViewport;
     let frame = 0;
     const revealNote = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const note = tripNoteRef.current;
+        const note = serviceNoteRef.current;
         if (!note || document.activeElement !== note) return;
         const viewportBottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
         const bar = actionBarRef.current?.getBoundingClientRect();
@@ -151,10 +175,10 @@ export default function EnviarPaquetePage() {
       viewport?.removeEventListener('resize', revealNote);
       window.removeEventListener('resize', revealNote);
     };
-  }, [editingTripNote, orderType]);
+  }, [editingServiceNote]);
 
   useEffect(() => {
-    if (!submitError || orderType !== 'viaje') return;
+    if (!submitError || showServicePicker) return;
     const frame = requestAnimationFrame(() => {
       submitErrorRef.current?.scrollIntoView({
         block: 'center',
@@ -162,7 +186,7 @@ export default function EnviarPaquetePage() {
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [submitError, orderType]);
+  }, [submitError, showServicePicker]);
 
   type SavedPlace = { address: string; lat: string; lng: string };
   const [savedPlaces, setSavedPlaces] = useState<Record<'casa' | 'trabajo', SavedPlace | null>>({ casa: null, trabajo: null });
@@ -492,13 +516,16 @@ export default function EnviarPaquetePage() {
   const ctaLabel = USE_CATEGORY_CAROUSEL
     ? `Pedir ${serviceCategories.find(c => c.orderType === orderType && c.vehicle === form.vehicleType)?.cta ?? ''}`.trim()
     : 'Solicitar';
+  const serviceNote = orderType === 'viaje' && form.vehicleType === 'moto'
+    ? REMIS_MOTO_NOTE
+    : SERVICE_NOTES[orderType];
 
   const update = (field: string, value: string) => setForm(prev => ({ ...prev, [field]: value }));
-  const addTripSuggestion = (suggestion: string) => {
+  const addServiceSuggestion = (suggestion: string) => {
     setForm(prev => {
       if (prev.instructions.split('\n').includes(suggestion)) return prev;
       const instructions = prev.instructions ? `${prev.instructions}\n${suggestion}` : suggestion;
-      return instructions.length <= TRIP_NOTE_MAX_LENGTH ? { ...prev, instructions } : prev;
+      return instructions.length <= SERVICE_NOTE_MAX_LENGTH ? { ...prev, instructions } : prev;
     });
   };
 
@@ -518,8 +545,9 @@ export default function EnviarPaquetePage() {
     }
   }, [suggestedPrice]);
 
-  const tripIssue = orderType === 'viaje' && !showServicePicker
-    ? tripRequestIssue({
+  const requestIssue = !showServicePicker
+    ? serviceRequestIssue({
+        orderType,
         pickupAddress: form.pickupAddress,
         hasPickupCoordinates,
         pickupLoading,
@@ -527,8 +555,11 @@ export default function EnviarPaquetePage() {
         availability: selectedAvailability,
         lookupStatus: driverLookupStatus,
         offerPrice,
+        senderContact: form.senderContact,
+        senderPhone: form.senderPhone,
+        shoppingList,
         noteLength: form.instructions.length,
-        noteMaxLength: TRIP_NOTE_MAX_LENGTH,
+        noteMaxLength: SERVICE_NOTE_MAX_LENGTH,
       })
     : null;
 
@@ -636,12 +667,12 @@ export default function EnviarPaquetePage() {
     e.preventDefault();
 
     // Validaciones previas al envío
-    if (orderType === 'viaje') setSubmitError(null);
-    if (orderType === 'viaje' && tripIssue) { setSubmitError(tripIssue.message); return; }
+    if (!showServicePicker) setSubmitError(null);
+    if (requestIssue) { setSubmitError(requestIssue.message); return; }
     if (!form.pickupAddress.trim()) { setSubmitError('Dirección de recogida requerida'); return; }
     if (!firstStop.address.trim()) { setSubmitError('Dirección de entrega requerida'); return; }
     if (!selectedAvailability.available) { setSubmitError(selectedAvailability.label); return; }
-    if (orderType === 'viaje' && form.instructions.length > TRIP_NOTE_MAX_LENGTH) {
+    if (!showServicePicker && form.instructions.length > SERVICE_NOTE_MAX_LENGTH) {
       setSubmitError('El mensaje para el conductor no puede superar los 1000 caracteres'); return;
     }
     if (orderType === 'mandadito' && !shoppingList?.trim()) {
@@ -653,13 +684,12 @@ export default function EnviarPaquetePage() {
     }
 
     // Validação formato teléfono Paraguay (+595 9XX o 09XX, 10 dígitos)
-    const PY_PHONE_RE = /^(\+595|0)9\d{8}$/;
-    if (form.senderPhone && !PY_PHONE_RE.test(form.senderPhone.replace(/[\s\-()]/g, ''))) {
+    if (!isValidContactPhone(form.senderPhone)) {
       setSubmitError('Teléfono de remitente inválido. Ej: 0981 123456 o +595981123456'); return;
     }
     for (let i = 0; i < stops.length; i++) {
       const ph = stops[i].receiverPhone;
-      if (ph && !PY_PHONE_RE.test(ph.replace(/[\s\-()]/g, ''))) {
+      if (!isValidContactPhone(ph)) {
         setSubmitError(`Teléfono de destinatario inválido en parada ${i + 1}. Ej: 0981 123456`); return;
       }
     }
@@ -773,20 +803,32 @@ export default function EnviarPaquetePage() {
   };
 
   const openSearch = (mode: 'pickup' | 'delivery' | `stop_${number}`) => setSearchMode(mode);
-  const resolveTripIssue = () => {
-    if (!tripIssue) return;
+  const resolveRequestIssue = () => {
+    if (!requestIssue) return;
     setSubmitError(null);
-    if (tripIssue.kind === 'pickup') openSearch('pickup');
-    else if (tripIssue.kind === 'stop') openSearch(`stop_${tripIssue.index}`);
-    else if (tripIssue.kind === 'availability') retryDriverLookup();
-    else if (tripIssue.kind === 'offer') setOfferSheetOpen(true);
-    else if (tripIssue.kind === 'note') tripNoteRef.current?.focus();
+    if (requestIssue.kind === 'pickup') openSearch('pickup');
+    else if (requestIssue.kind === 'stop') openSearch(`stop_${requestIssue.index}`);
+    else if (requestIssue.kind === 'availability') retryDriverLookup();
+    else if (requestIssue.kind === 'offer') setOfferSheetOpen(true);
+    else if (requestIssue.kind === 'shopping') shoppingListRef.current?.focus();
+    else if (requestIssue.kind === 'sender' || requestIssue.kind === 'receiver') {
+      if (requestIssue.kind === 'sender') setSenderOpen(true);
+      else setReceiverOpen(true);
+      const target = requestIssue.kind === 'sender' ? senderRef : receiverRef;
+      requestAnimationFrame(() => target.current?.scrollIntoView({
+        block: 'start',
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      }));
+    }
+    else if (requestIssue.kind === 'note') serviceNoteRef.current?.focus();
   };
-  const tripIssueAction = tripIssue?.kind === 'pickup' ? 'Elegir origen'
-    : tripIssue?.kind === 'stop' ? 'Elegir destino'
-    : tripIssue?.kind === 'availability' && tripIssue.retry ? 'Reintentar'
-    : tripIssue?.kind === 'offer' ? 'Editar oferta'
-    : tripIssue?.kind === 'note' ? 'Editar mensaje'
+  const requestIssueAction = requestIssue?.kind === 'pickup' ? 'Elegir origen'
+    : requestIssue?.kind === 'stop' ? 'Elegir destino'
+    : requestIssue?.kind === 'availability' && requestIssue.retry ? 'Reintentar'
+    : requestIssue?.kind === 'offer' ? 'Editar oferta'
+    : requestIssue?.kind === 'shopping' ? 'Completar lista'
+    : requestIssue?.kind === 'sender' || requestIssue?.kind === 'receiver' ? 'Revisar datos'
+    : requestIssue?.kind === 'note' ? 'Editar mensaje'
     : null;
 
   // Resolve address/coords from search or picker into state
@@ -1038,7 +1080,7 @@ export default function EnviarPaquetePage() {
       )}
 
       {/* Clean form page */}
-      <div className={`enviar-page enviar-page-bolt ${orderType === 'viaje' ? 'enviar-page-remis' : ''}`}>
+      <div className={`enviar-page enviar-page-bolt ${!showServicePicker ? 'enviar-page-selected' : ''}`}>
         <button type="button" className="enviar-map-back" onClick={() => router.push('/cliente')} aria-label="Volver al inicio">
           <svg width="22" height="22" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M15 19l-7-7 7-7" /></svg>
         </button>
@@ -1065,8 +1107,9 @@ export default function EnviarPaquetePage() {
                     onClick={() => {
                       setOrderType(cat.orderType);
                       setShowServicePicker(false);
+                      setSubmitError(null);
                       update('vehicleType', cat.vehicle);
-                      if (cat.orderType === 'viaje') setRemisSelection(n => n + 1);
+                      setServiceSelection(n => n + 1);
                     }}
                   >
                     <span className="enviar-category-icon">
@@ -1123,11 +1166,12 @@ export default function EnviarPaquetePage() {
                   onClick={() => {
                     setOrderType(tab.key);
                     setShowServicePicker(false);
+                    setSubmitError(null);
                     if (tab.key === 'flete' && !['motocarro', 'camion2t'].includes(form.vehicleType)) update('vehicleType', 'motocarro');
                     if (tab.key === 'viaje') {
                       update('vehicleType', 'auto');
-                      setRemisSelection(n => n + 1);
                     }
+                    setServiceSelection(n => n + 1);
                   }}
                   className={`enviar-order-tab ${orderType === tab.key ? 'active' : ''}`}
                 >
@@ -1188,9 +1232,9 @@ export default function EnviarPaquetePage() {
                   <span>No se pudo comprobar la disponibilidad de conductores.</span>
                   <button type="button" onClick={retryDriverLookup}>Reintentar</button>
                 </>
-              ) : !vehicleAvailability(driverLookupStatus, nearbyEta.auto).available && !vehicleAvailability(driverLookupStatus, nearbyEta.moto).available ? (
+              ) : !serviceCategories.some(cat => vehicleAvailability(driverLookupStatus, nearbyEta[cat.vehicle]).available) ? (
                 <>
-                  <span>No hay conductores disponibles para remis por ahora.</span>
+                  <span>No hay conductores disponibles por ahora.</span>
                   <button type="button" onClick={retryDriverLookup}>Reintentar</button>
                 </>
               ) : !stops.some(stop => Number.isFinite(parseFloat(stop.lat)) && Number.isFinite(parseFloat(stop.lng))) ? (
@@ -1239,20 +1283,20 @@ export default function EnviarPaquetePage() {
                 )}
                 <div className="enviar-address-section">
                   <div className="enviar-route-summary">
-                    {orderType === 'viaje' && !showServicePicker && (
+                    {!showServicePicker && (
                       <div className="enviar-trip-route-heading">Tu recorrido · Tocá para editar</div>
                     )}
                     <div className="enviar-route-line" aria-hidden />
                     <div className="enviar-route-row">
                       <span className="enviar-route-pin origin" />
-                      <button type="button" className="enviar-route-summary-text" aria-label={orderType === 'viaje' ? `Origen: ${form.pickupAddress || 'elegir origen'}` : undefined} onClick={() => { if (!pickupLoading) openSearch('pickup'); }}>
+                      <button type="button" className="enviar-route-summary-text" aria-label={!showServicePicker ? `Origen: ${form.pickupAddress || 'elegir origen'}` : undefined} onClick={() => { if (!pickupLoading) openSearch('pickup'); }}>
                         {pickupLoading ? 'Detectando ubicación…' : form.pickupAddress || 'Tu ubicación'}
                       </button>
                     </div>
                     {stops.map((stop, idx) => (
                       <div className="enviar-route-row" key={stop.id}>
                         <span className="enviar-route-pin dest">{stops.length > 1 ? idx + 1 : ''}</span>
-                        <button type="button" className={`enviar-route-summary-text${stop.address ? '' : ' placeholder'}`} aria-label={orderType === 'viaje' ? `Destino${stops.length > 1 ? ` ${idx + 1}` : ''}: ${stop.address || 'elegir destino'}` : undefined} onClick={() => openSearch(`stop_${idx}`)}>
+                        <button type="button" className={`enviar-route-summary-text${stop.address ? '' : ' placeholder'}`} aria-label={!showServicePicker ? `Destino${stops.length > 1 ? ` ${idx + 1}` : ''}: ${stop.address || 'elegir destino'}` : undefined} onClick={() => openSearch(`stop_${idx}`)}>
                           {stop.address || (stops.length > 1 ? `Elegir destino ${idx + 1}` : 'Elegir destino')}
                         </button>
                       </div>
@@ -1331,6 +1375,7 @@ export default function EnviarPaquetePage() {
                         Lista de lo que necesitás <span className="enviar-mandadito-note">(describí cada producto)</span>
                       </label>
                       <textarea
+                        ref={shoppingListRef}
                         className="enviar-field-textarea"
                         placeholder={'Ej:\n- 1 kg arroz Ceres\n- 2 lt leche La Láctea\n- 6 huevos'}
                         value={shoppingList}
@@ -1357,7 +1402,7 @@ export default function EnviarPaquetePage() {
                   </div>
                 )}
 
-                {orderType !== 'viaje' && <button
+                {showServicePicker && orderType !== 'viaje' && <button
                   type="button"
                   className="enviar-next-btn"
                   disabled={!form.pickupLat || !firstStop.lat || (orderType === 'mandadito' && !shoppingList.trim())}
@@ -1532,7 +1577,7 @@ export default function EnviarPaquetePage() {
                   ))}
                 </div>
 
-                {orderType !== 'viaje' && <div className="enviar-step-actions">
+                {showServicePicker && orderType !== 'viaje' && <div className="enviar-step-actions">
                   <button type="button" className="enviar-back-btn" onClick={() => setStep(1)}>
                     <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
                   </button>
@@ -1553,7 +1598,7 @@ export default function EnviarPaquetePage() {
             {/* ── STEP 3: CONTACTS ── */}
             {(step === 3 || !showServicePicker) && (
               <>
-                {orderType !== 'viaje' && (
+                {(orderType !== 'viaje' || !isValidContactPhone(form.senderPhone)) && (
                 <>
                 <div className="enviar-step-title" style={{ padding: '6px 10px', gap: 6 }}>
                   <div>
@@ -1562,11 +1607,11 @@ export default function EnviarPaquetePage() {
                   </div>
                 </div>
 
-                <div className={`enviar-accordion${senderOpen ? ' open' : ''}${form.senderContact && form.senderPhone ? ' has-value' : ''}`} style={{ marginTop: '0.75rem' }}>
+                <div ref={senderRef} className={`enviar-accordion${senderOpen ? ' open' : ''}${form.senderContact && form.senderPhone ? ' has-value' : ''}`} style={{ marginTop: '0.75rem' }}>
                   <button type="button" className="enviar-accordion-row" onClick={() => setSenderOpen(o => !o)} aria-expanded={senderOpen}>
                     <span className="enviar-accordion-left">
                       <span className="enviar-accordion-icon">👤</span>
-                      <span className="enviar-accordion-label">Remitente{form.senderContact ? ` · ${form.senderContact}` : ''}</span>
+                      <span className="enviar-accordion-label">{orderType === 'viaje' ? 'Tus datos de contacto' : 'Remitente'}{form.senderContact ? ` · ${form.senderContact}` : ''}</span>
                     </span>
                     <svg className="enviar-accordion-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M6 9l6 6 6-6" /></svg>
                   </button>
@@ -1581,7 +1626,7 @@ export default function EnviarPaquetePage() {
                             value={form.senderContact}
                             onChange={e => update('senderContact', e.target.value)}
                             onInvalid={() => setSenderOpen(true)}
-                            required
+                            required={orderType !== 'viaje'}
                             autoComplete="name"
                           />
                         </div>
@@ -1594,7 +1639,7 @@ export default function EnviarPaquetePage() {
                             value={form.senderPhone}
                             onChange={e => update('senderPhone', e.target.value)}
                             onInvalid={() => setSenderOpen(true)}
-                            required
+                            required={orderType !== 'viaje'}
                             autoComplete="tel"
                           />
                         </div>
@@ -1605,8 +1650,8 @@ export default function EnviarPaquetePage() {
                 </>
                 )}
 
-                {orderType !== 'viaje' && (
-                <div className={`enviar-accordion${receiverOpen ? ' open' : ''}${stops.some(s => s.receiverContact || s.receiverPhone) ? ' has-value' : ''}`} style={{ marginTop: '0.75rem' }}>
+                {(orderType !== 'viaje' || stops.some(stop => !isValidContactPhone(stop.receiverPhone))) && (
+                <div ref={receiverRef} className={`enviar-accordion${receiverOpen ? ' open' : ''}${stops.some(s => s.receiverContact || s.receiverPhone) ? ' has-value' : ''}`} style={{ marginTop: '0.75rem' }}>
                   <button type="button" className="enviar-accordion-row" onClick={() => setReceiverOpen(o => !o)} aria-expanded={receiverOpen}>
                     <span className="enviar-accordion-left">
                       <span className="enviar-accordion-icon">📦</span>
@@ -1652,44 +1697,43 @@ export default function EnviarPaquetePage() {
                 </div>
                 )}
 
-                <div ref={tripDetailsRef} className="enviar-contact-card" style={{ marginTop: '0.75rem', background: orderType === 'viaje' ? 'var(--client-surface)' : 'var(--client-action-active)' }}>
-                  {orderType === 'viaje' ? (
+                <div ref={serviceDetailsRef} className="enviar-contact-card" style={{ marginTop: '0.75rem' }}>
                     <div className="enviar-trip-note">
                       <div className="enviar-trip-note-heading">
-                        <label htmlFor="trip-note">Mensaje para el conductor</label>
+                        <label htmlFor="service-note">Mensaje para el {orderType === 'mandadito' ? 'mensajero' : 'conductor'}</label>
                         <span>Opcional</span>
                       </div>
-                      <p id="trip-note-help" className="enviar-trip-note-help">Se envía junto con tu solicitud; no es un chat.</p>
+                      <p id="service-note-help" className="enviar-trip-note-help">Se envía junto con tu solicitud; no es un chat.</p>
                       <textarea
-                        ref={tripNoteRef}
-                        id="trip-note"
+                        ref={serviceNoteRef}
+                        id="service-note"
                         className="enviar-field-textarea"
-                        placeholder="Ej.: Te espero en la entrada principal"
+                        placeholder={serviceNote.placeholder}
                         value={form.instructions}
                         onChange={e => update('instructions', e.target.value)}
-                        onFocus={() => setEditingTripNote(true)}
-                        onBlur={() => setEditingTripNote(false)}
-                        maxLength={TRIP_NOTE_MAX_LENGTH}
-                        aria-invalid={form.instructions.length > TRIP_NOTE_MAX_LENGTH}
-                        aria-describedby="trip-note-help trip-note-count"
+                        onFocus={() => setEditingServiceNote(true)}
+                        onBlur={() => setEditingServiceNote(false)}
+                        maxLength={SERVICE_NOTE_MAX_LENGTH}
+                        aria-invalid={form.instructions.length > SERVICE_NOTE_MAX_LENGTH}
+                        aria-describedby="service-note-help service-note-count"
                         rows={2}
                       />
-                      <div id="trip-note-count" className="enviar-trip-note-count">
-                        {form.instructions.length > TRIP_NOTE_MAX_LENGTH
-                          ? `Eliminá ${form.instructions.length - TRIP_NOTE_MAX_LENGTH} caracteres para continuar`
-                          : `${TRIP_NOTE_MAX_LENGTH - form.instructions.length} caracteres disponibles`}
+                      <div id="service-note-count" className="enviar-trip-note-count">
+                        {form.instructions.length > SERVICE_NOTE_MAX_LENGTH
+                          ? `Eliminá ${form.instructions.length - SERVICE_NOTE_MAX_LENGTH} caracteres para continuar`
+                          : `${SERVICE_NOTE_MAX_LENGTH - form.instructions.length} caracteres disponibles`}
                       </div>
                       <div className="enviar-trip-note-suggestions" role="group" aria-label="Agregar una sugerencia al mensaje">
-                        {TRIP_NOTE_SUGGESTIONS.map(suggestion => {
+                        {serviceNote.suggestions.map(suggestion => {
                           const added = form.instructions.split('\n').includes(suggestion);
-                          const fits = form.instructions.length + (form.instructions ? 1 : 0) + suggestion.length <= TRIP_NOTE_MAX_LENGTH;
+                          const fits = form.instructions.length + (form.instructions ? 1 : 0) + suggestion.length <= SERVICE_NOTE_MAX_LENGTH;
                           return (
                             <button
                               key={suggestion}
                               type="button"
                               disabled={added || !fits}
                               title={added ? 'Ya agregado' : !fits ? 'No hay espacio suficiente en el mensaje' : undefined}
-                              onClick={() => addTripSuggestion(suggestion)}
+                              onClick={() => addServiceSuggestion(suggestion)}
                             >
                               {added ? '✓ ' : '+ '}{suggestion}
                             </button>
@@ -1697,23 +1741,6 @@ export default function EnviarPaquetePage() {
                         })}
                       </div>
                     </div>
-                  ) : <div className="enviar-field">
-                    <label className="enviar-field-label">
-                      {orderType === 'flete' ? 'Detalles de la carga' : 'Detalles del envío'}
-                      <span style={{ fontWeight: 400, textTransform: 'none', color: 'var(--client-text-secondary)' }}> (opcional)</span>
-                    </label>
-                    <textarea
-                      className="enviar-field-textarea"
-                      placeholder={
-                        orderType === 'flete'
-                            ? 'Ej.: muebles, cantidad aproximada, tamaño o ayuda para cargar'
-                            : 'Ej.: qué contiene, tamaño aproximado o dónde entregar el paquete'
-                      }
-                      value={form.instructions}
-                      onChange={e => update('instructions', e.target.value)}
-                      rows={2}
-                    />
-                  </div>}
                 </div>
 
                 {/* Extras: Programar + Promo — accordion colapsable */}
@@ -1847,18 +1874,18 @@ export default function EnviarPaquetePage() {
 
                 {/* CTA */}
                 {submitError && (
-                  <div ref={submitErrorRef} role={orderType === 'viaje' ? 'alert' : undefined} style={{ padding: '10px 14px', borderRadius: 10, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: 'var(--client-danger)', fontSize: '0.84rem', fontWeight: 500, marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div ref={submitErrorRef} role={!showServicePicker ? 'alert' : undefined} style={{ padding: '10px 14px', borderRadius: 10, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: 'var(--client-danger)', fontSize: '0.84rem', fontWeight: 500, marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Icon name="exclamation" size={12} color="var(--client-danger)" />
                     {submitError}
                   </div>
                 )}
                 <div ref={actionBarRef} className="enviar-step-actions">
-                  {tripIssue && (
-                    <div id="trip-request-guidance" className="enviar-trip-guidance" role="status">
-                      <span>{tripIssue.message}</span>
-                      {tripIssueAction && (
-                        <button type="button" onClick={resolveTripIssue} disabled={tripIssue.kind === 'pickup' && pickupLoading}>
-                          {tripIssueAction}
+                  {requestIssue && (
+                    <div id="service-request-guidance" className="enviar-trip-guidance" role="status">
+                      <span>{requestIssue.message}</span>
+                      {requestIssueAction && (
+                        <button type="button" onClick={resolveRequestIssue} disabled={requestIssue.kind === 'pickup' && pickupLoading}>
+                          {requestIssueAction}
                         </button>
                       )}
                     </div>
@@ -1873,15 +1900,15 @@ export default function EnviarPaquetePage() {
                       </button>
                     </div>
                   )}
-                  {orderType !== 'viaje' && <button type="button" className="enviar-back-btn" onClick={() => setStep(2)}>
+                  {showServicePicker && orderType !== 'viaje' && <button type="button" className="enviar-back-btn" onClick={() => setStep(2)}>
                     <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
                   </button>}
                   <button
                     type="submit"
                     form="enviar-form"
                     className="enviar-submit-final"
-                    disabled={sending || offerPrice <= 0 || !selectedAvailability.available || Boolean(tripIssue)}
-                    aria-describedby={tripIssue ? 'trip-request-guidance' : undefined}
+                    disabled={sending || offerPrice <= 0 || !selectedAvailability.available || Boolean(requestIssue)}
+                    aria-describedby={requestIssue ? 'service-request-guidance' : undefined}
                     style={{ flex: 1 }}
                   >
                     {sending ? (
@@ -1905,16 +1932,16 @@ export default function EnviarPaquetePage() {
                   </button>
                 </div>
 
-                {orderType !== 'viaje' && <div style={{ height: '1rem' }} />}
+                {showServicePicker && orderType !== 'viaje' && <div style={{ height: '1rem' }} />}
               </>
             )}
 
             {!showServicePicker && offerSheetOpen && (
               <div className="enviar-sheet-backdrop" role="presentation" onMouseDown={() => setOfferSheetOpen(false)}>
-                <div className="enviar-sheet" role="dialog" aria-modal="true" aria-label={orderType === 'viaje' ? 'Tu oferta al conductor' : 'Tu oferta al Tasker'} onMouseDown={e => e.stopPropagation()}>
+                <div className="enviar-sheet" role="dialog" aria-modal="true" aria-label="Tu oferta al conductor" onMouseDown={e => e.stopPropagation()}>
                   <div className="enviar-sheet-grip" />
-                  <div className="enviar-sheet-title">{orderType === 'viaje' ? 'Tu oferta al conductor' : 'Tu oferta al Tasker'}</div>
-                  {orderType === 'viaje' && <p className="enviar-trip-offer-help">Tu oferta es una propuesta: el conductor puede aceptarla o proponer otro monto.</p>}
+                  <div className="enviar-sheet-title">Tu oferta al conductor</div>
+                  <p className="enviar-trip-offer-help">Tu oferta es una propuesta: el conductor puede aceptarla o proponer otro monto.</p>
                   <div className="enviar-price-control">
                     <button type="button" className="enviar-price-btn minus" aria-label="Restar 5.000 guaraníes" onClick={() => setOfferPrice(p => Math.max(0, p - 5000))}>−</button>
                     <div className="enviar-price-display">

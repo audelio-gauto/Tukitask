@@ -61,21 +61,20 @@ test('service steps use page content and a fixed action bar without obscuring it
   assert.match(css, /\.servicio-page \.enviar-page-body\s*\{[^}]*padding-bottom:\s*calc\(120px \+ env\(safe-area-inset-bottom,\s*0px\)\)/s);
 });
 
-test('selecting a remis reveals the trip details above the fixed action bar', async () => {
+test('selecting any service reveals its message card above the action bar', async () => {
   const page = await read('src/app/cliente/enviar/page.tsx');
-  assert.match(page, /if \(cat\.orderType === 'viaje'\) setRemisSelection\(n => n \+ 1\)/);
-  assert.match(page, /ref=\{tripDetailsRef\} className="enviar-contact-card"/);
+  assert.match(page, /setServiceSelection\(n => n \+ 1\)/);
+  assert.match(page, /ref=\{serviceDetailsRef\} className="enviar-contact-card"/);
   assert.match(page, /ref=\{actionBarRef\} className="enviar-step-actions"/);
 
-  const effect = page.match(/useEffect\(\(\) => \{(\s*if \(!remisSelection[\s\S]*?)\}, \[remisSelection, orderType, showServicePicker\]\)/);
+  const effect = page.match(/useEffect\(\(\) => \{(\s*if \(!serviceSelection[\s\S]*?)\}, \[serviceSelection, showServicePicker\]\)/);
   assert.ok(effect);
   const runEffect = (overrides = {}) => {
     const scrolls = [];
     const context = {
-      remisSelection: 1,
+      serviceSelection: 1,
       showServicePicker: false,
-      orderType: 'viaje',
-      tripDetailsRef: { current: { getBoundingClientRect: () => ({ bottom: 500 }) } },
+      serviceDetailsRef: { current: { getBoundingClientRect: () => ({ bottom: 500 }) } },
       actionBarRef: { current: { getBoundingClientRect: () => ({ top: 400 }) } },
       requestAnimationFrame: callback => { callback(); return 1; },
       cancelAnimationFrame: () => {},
@@ -90,38 +89,38 @@ test('selecting a remis reveals the trip details above the fixed action bar', as
   };
 
   assert.deepEqual(runEffect(), [{ top: 116, behavior: 'smooth' }]);
-  assert.deepEqual(runEffect({ orderType: 'envio' }), []);
   assert.deepEqual(runEffect({ showServicePicker: true }), []);
-  assert.deepEqual(runEffect({ remisSelection: 0 }), []);
-  assert.deepEqual(runEffect({ tripDetailsRef: { current: { getBoundingClientRect: () => ({ bottom: 380 }) } } }), []);
+  assert.deepEqual(runEffect({ serviceSelection: 0 }), []);
+  assert.deepEqual(runEffect({ serviceDetailsRef: { current: { getBoundingClientRect: () => ({ bottom: 380 }) } } }), []);
   const reducedMotionScrolls = [];
   runEffect({ window: { scrollBy: options => reducedMotionScrolls.push({ ...options }), matchMedia: () => ({ matches: true }) } });
   assert.deepEqual(reducedMotionScrolls, [{ top: 116, behavior: 'instant' }]);
 });
 
-test('remis panel spans the viewport and keeps its action bar in the content flow', async () => {
+test('selected service panels span the viewport and keep the action bar in the content flow', async () => {
   const page = await read('src/app/cliente/enviar/page.tsx');
   const css = await read('src/app/cliente/cliente.css');
-  assert.match(css, /\.enviar-page-bolt\.enviar-page-remis \.enviar-page-body\s*\{[^}]*max-width:\s*none;[^}]*padding:\s*0 var\(--enviar-edge-right\) 0 var\(--enviar-edge-left\)/s);
-  assert.match(css, /\.enviar-page-bolt\.enviar-page-remis \.enviar-page-body::before\s*\{[^}]*left:\s*0;[^}]*right:\s*0/s);
-  assert.match(css, /\.enviar-page-bolt\.enviar-page-remis \.enviar-step-actions:has\(\.enviar-submit-final\)\s*\{[^}]*position:\s*sticky;[^}]*width:\s*calc\(100% \+ var\(--enviar-edge-left\) \+ var\(--enviar-edge-right\)\)/s);
-  assert.match(page, /orderType !== 'viaje' && <div style=\{\{ height: '1rem' \}\}/);
+  assert.match(page, /!showServicePicker \? 'enviar-page-selected'/);
+  assert.match(css, /\.enviar-page-bolt\.enviar-page-selected \.enviar-page-body\s*\{[^}]*max-width:\s*none;[^}]*padding:\s*0 var\(--enviar-edge-right\) 0 var\(--enviar-edge-left\)/s);
+  assert.match(css, /\.enviar-page-bolt\.enviar-page-selected \.enviar-page-body::before\s*\{[^}]*left:\s*0;[^}]*right:\s*0/s);
+  assert.match(css, /\.enviar-page-bolt\.enviar-page-selected \.enviar-step-actions:has\(\.enviar-submit-final\)\s*\{[^}]*position:\s*sticky;[^}]*width:\s*calc\(100% \+ var\(--enviar-edge-left\) \+ var\(--enviar-edge-right\)\)/s);
+  assert.match(page, /showServicePicker && orderType !== 'viaje' && <div style=\{\{ height: '1rem' \}\}/);
 });
 
-test('remis suggestions preserve the message and never exceed the server limit', async () => {
+test('service suggestions preserve the message and never exceed the server limit', async () => {
   const page = await read('src/app/cliente/enviar/page.tsx');
-  const addSuggestion = page.match(/const addTripSuggestion = \(suggestion: string\) => \{([\s\S]*?)\n  \};/);
+  const addSuggestion = page.match(/const addServiceSuggestion = \(suggestion: string\) => \{([\s\S]*?)\n  \};/);
   assert.ok(addSuggestion);
-  assert.match(page, /TRIP_NOTE_MAX_LENGTH = 1000/);
-  assert.match(page, /maxLength=\{TRIP_NOTE_MAX_LENGTH\}/);
-  assert.match(page, /orderType === 'viaje' && form\.instructions\.length > TRIP_NOTE_MAX_LENGTH/);
+  assert.match(page, /SERVICE_NOTE_MAX_LENGTH = 1000/);
+  assert.match(page, /maxLength=\{SERVICE_NOTE_MAX_LENGTH\}/);
+  assert.match(page, /!showServicePicker && form\.instructions\.length > SERVICE_NOTE_MAX_LENGTH/);
   assert.match(page, /instructions: form\.instructions/);
-  assert.match(page, /aria-describedby="trip-note-help trip-note-count"/);
+  assert.match(page, /aria-describedby="service-note-help service-note-count"/);
 
   let form = { instructions: 'Espero en la entrada', other: 'conservar' };
   const add = runInNewContext(`(suggestion => {${addSuggestion[1]}})`, {
     setForm: update => { form = update(form); },
-    TRIP_NOTE_MAX_LENGTH: 1000,
+    SERVICE_NOTE_MAX_LENGTH: 1000,
   });
   add('Llevo equipaje');
   assert.equal(form.instructions, 'Espero en la entrada\nLlevo equipaje');
@@ -136,18 +135,58 @@ test('remis suggestions preserve the message and never exceed the server limit',
   assert.equal(form.instructions, 'Llevo equipaje');
 });
 
-test('editing a remis note keeps it above the keyboard and action bar', async () => {
+test('switching vehicle categories keeps the message and offers relevant suggestions', async () => {
   const page = await read('src/app/cliente/enviar/page.tsx');
-  const effect = page.match(/useEffect\(\(\) => \{(\s*if \(!editingTripNote[\s\S]*?)\}, \[editingTripNote, orderType\]\)/);
+  const selection = page.match(/onClick=\{\(\) => \{\s*(setOrderType\(cat\.orderType\);[\s\S]*?setServiceSelection\(n => n \+ 1\);)\s*\}\}/);
+  assert.ok(selection);
+  const notes = page.match(/const SERVICE_NOTES = (\{[\s\S]*?\n\}) as const;/);
+  const motoNote = page.match(/const REMIS_MOTO_NOTE = (\{[\s\S]*?\n\}) as const;/);
+  assert.ok(notes && motoNote);
+  const serviceNotes = runInNewContext(`(${notes[1]})`);
+  const moto = runInNewContext(`(${motoNote[1]})`);
+  assert.ok(serviceNotes.envio.suggestions.includes('Paquete frágil'));
+  assert.ok(serviceNotes.flete.suggestions.includes('Necesito ayuda para cargar'));
+  assert.ok(serviceNotes.viaje.suggestions.includes('Somos 2 pasajeros'));
+  assert.ok(!moto.suggestions.includes('Somos 2 pasajeros'));
+  assert.match(page, /orderType === 'viaje' && form\.vehicleType === 'moto'\s*\? REMIS_MOTO_NOTE\s*: SERVICE_NOTES\[orderType\]/);
+
+  let form = { instructions: 'Mensaje que no se debe perder', vehicleType: 'moto' };
+  let orderType = 'viaje';
+  let count = 0;
+  const select = runInNewContext(`(cat => {${selection[1]}})`, {
+    setOrderType: value => { orderType = value; },
+    setShowServicePicker() {},
+    setSubmitError() {},
+    update: (field, value) => { form = { ...form, [field]: value }; },
+    setServiceSelection: update => { count = update(count); },
+  });
+  for (const cat of [
+    { orderType: 'envio', vehicle: 'moto' },
+    { orderType: 'envio', vehicle: 'auto' },
+    { orderType: 'flete', vehicle: 'motocarro' },
+    { orderType: 'flete', vehicle: 'camion2t' },
+    { orderType: 'viaje', vehicle: 'auto' },
+    { orderType: 'viaje', vehicle: 'moto' },
+  ]) {
+    select(cat);
+    assert.equal(orderType, cat.orderType);
+    assert.equal(form.vehicleType, cat.vehicle);
+    assert.equal(form.instructions, 'Mensaje que no se debe perder');
+  }
+  assert.equal(count, 6);
+});
+
+test('editing a service note keeps it above the keyboard and action bar', async () => {
+  const page = await read('src/app/cliente/enviar/page.tsx');
+  const effect = page.match(/useEffect\(\(\) => \{(\s*if \(!editingServiceNote[\s\S]*?)\}, \[editingServiceNote\]\)/);
   assert.ok(effect);
   const runEffect = ({ viewportBottom = 500, barTop = 400, noteBottom = 450, focused = true } = {}) => {
     const scrolls = [];
     const note = { getBoundingClientRect: () => ({ bottom: noteBottom }) };
     const viewport = { offsetTop: 0, height: viewportBottom, addEventListener() {}, removeEventListener() {} };
     const context = {
-      editingTripNote: true,
-      orderType: 'viaje',
-      tripNoteRef: { current: note },
+      editingServiceNote: true,
+      serviceNoteRef: { current: note },
       actionBarRef: { current: { getBoundingClientRect: () => ({ top: barTop, bottom: barTop + 100 }) } },
       document: { activeElement: focused ? note : null },
       window: {
