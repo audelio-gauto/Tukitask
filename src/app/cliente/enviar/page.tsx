@@ -10,6 +10,7 @@ import { haversineKm, nearestNeighborSort } from '@/lib/geo';
 import { Icon } from '@/components/Icon';
 import SearchingDriver from '../components/SearchingDriver';
 import { vehicleAvailability, type DriverLookupStatus } from './vehicleAvailability';
+import { tripRequestIssue } from './tripRequest';
 
 const MapboxSearch = dynamic(() => import('../components/MapboxSearch'), { ssr: false });
 const LocationPicker = dynamic(() => import('../components/LocationPicker'), { ssr: false });
@@ -105,6 +106,7 @@ export default function EnviarPaquetePage() {
   const tripDetailsRef = useRef<HTMLDivElement>(null);
   const tripNoteRef = useRef<HTMLTextAreaElement>(null);
   const actionBarRef = useRef<HTMLDivElement>(null);
+  const submitErrorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!remisSelection || showServicePicker || orderType !== 'viaje') return;
@@ -150,6 +152,17 @@ export default function EnviarPaquetePage() {
       window.removeEventListener('resize', revealNote);
     };
   }, [editingTripNote, orderType]);
+
+  useEffect(() => {
+    if (!submitError || orderType !== 'viaje') return;
+    const frame = requestAnimationFrame(() => {
+      submitErrorRef.current?.scrollIntoView({
+        block: 'center',
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [submitError, orderType]);
 
   type SavedPlace = { address: string; lat: string; lng: string };
   const [savedPlaces, setSavedPlaces] = useState<Record<'casa' | 'trabajo', SavedPlace | null>>({ casa: null, trabajo: null });
@@ -348,12 +361,22 @@ export default function EnviarPaquetePage() {
   // ── Nearby drivers (read-only, display only) ──────────────────────────────
   const [driverLookup, setDriverLookup] = useState<{
     key: string;
-    status: Exclude<DriverLookupStatus, 'loading'>;
+    status: DriverLookupStatus;
     drivers: Array<{ vehicle_type: string; lat: number; lng: number }>;
   } | null>(null);
+  const retryDriverLookupRef = useRef<(() => void) | null>(null);
   const pickupKey = `${form.pickupLat},${form.pickupLng}`;
+  const hasPickupCoordinates = Number.isFinite(parseFloat(form.pickupLat)) && Number.isFinite(parseFloat(form.pickupLng));
   const driverLookupStatus: DriverLookupStatus = driverLookup?.key === pickupKey ? driverLookup.status : 'loading';
   const nearbyDrivers = driverLookup?.key === pickupKey ? driverLookup.drivers : NO_NEARBY_DRIVERS;
+  const retryDriverLookup = () => {
+    if (!retryDriverLookupRef.current) {
+      console.error('[nearby-drivers] No se pudo iniciar el reintento');
+      setDriverLookup({ key: pickupKey, status: 'error', drivers: [] });
+      return;
+    }
+    retryDriverLookupRef.current();
+  };
   useEffect(() => {
     const lat = parseFloat(form.pickupLat);
     const lng = parseFloat(form.pickupLng);
@@ -384,6 +407,11 @@ export default function EnviarPaquetePage() {
         }
       }
     };
+    const retry = () => {
+      setDriverLookup({ key: pickupKey, status: 'loading', drivers: [] });
+      void load();
+    };
+    retryDriverLookupRef.current = retry;
     load();
     const channel = supabase.channel('driver-availability-changes')
       .on('broadcast', { event: 'changed' }, () => { void load(); })
@@ -391,7 +419,13 @@ export default function EnviarPaquetePage() {
     const t = setInterval(load, 4000);
     const onVisible = () => { if (!document.hidden) load(); };
     document.addEventListener('visibilitychange', onVisible);
-    return () => { cancelled = true; clearInterval(t); document.removeEventListener('visibilitychange', onVisible); supabase.removeChannel(channel); };
+    return () => {
+      cancelled = true;
+      if (retryDriverLookupRef.current === retry) retryDriverLookupRef.current = null;
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+      supabase.removeChannel(channel);
+    };
   }, [form.pickupLat, form.pickupLng, pickupKey]);
 
   const nearbyEta = useMemo(() => {
@@ -483,6 +517,20 @@ export default function EnviarPaquetePage() {
       setOfferPrice(suggestedPrice);
     }
   }, [suggestedPrice]);
+
+  const tripIssue = orderType === 'viaje' && !showServicePicker
+    ? tripRequestIssue({
+        pickupAddress: form.pickupAddress,
+        hasPickupCoordinates,
+        pickupLoading,
+        stops,
+        availability: selectedAvailability,
+        lookupStatus: driverLookupStatus,
+        offerPrice,
+        noteLength: form.instructions.length,
+        noteMaxLength: TRIP_NOTE_MAX_LENGTH,
+      })
+    : null;
 
   // ── Dynamic surge pricing ─────────────────────────────────────────────────
   type SurgeData = { suggested: number; range_min: number; range_max: number; multiplier: number; label: string; color: 'green' | 'orange' | 'red' };
@@ -588,6 +636,8 @@ export default function EnviarPaquetePage() {
     e.preventDefault();
 
     // Validaciones previas al envío
+    if (orderType === 'viaje') setSubmitError(null);
+    if (orderType === 'viaje' && tripIssue) { setSubmitError(tripIssue.message); return; }
     if (!form.pickupAddress.trim()) { setSubmitError('Dirección de recogida requerida'); return; }
     if (!firstStop.address.trim()) { setSubmitError('Dirección de entrega requerida'); return; }
     if (!selectedAvailability.available) { setSubmitError(selectedAvailability.label); return; }
@@ -723,6 +773,21 @@ export default function EnviarPaquetePage() {
   };
 
   const openSearch = (mode: 'pickup' | 'delivery' | `stop_${number}`) => setSearchMode(mode);
+  const resolveTripIssue = () => {
+    if (!tripIssue) return;
+    setSubmitError(null);
+    if (tripIssue.kind === 'pickup') openSearch('pickup');
+    else if (tripIssue.kind === 'stop') openSearch(`stop_${tripIssue.index}`);
+    else if (tripIssue.kind === 'availability') retryDriverLookup();
+    else if (tripIssue.kind === 'offer') setOfferSheetOpen(true);
+    else if (tripIssue.kind === 'note') tripNoteRef.current?.focus();
+  };
+  const tripIssueAction = tripIssue?.kind === 'pickup' ? 'Elegir origen'
+    : tripIssue?.kind === 'stop' ? 'Elegir destino'
+    : tripIssue?.kind === 'availability' && tripIssue.retry ? 'Reintentar'
+    : tripIssue?.kind === 'offer' ? 'Editar oferta'
+    : tripIssue?.kind === 'note' ? 'Editar mensaje'
+    : null;
 
   // Resolve address/coords from search or picker into state
   const resolveLocation = (mode: typeof searchMode, address: string, lat: number, lng: number) => {
@@ -1109,6 +1174,34 @@ export default function EnviarPaquetePage() {
             </div>
           )}
 
+          {step === 1 && showServicePicker && USE_CATEGORY_CAROUSEL && (
+            <div className="enviar-availability-notice" role="status">
+              {!hasPickupCoordinates ? (
+                <>
+                  <span>{pickupLoading ? 'Detectando tu ubicación…' : 'Elegí un punto de partida para buscar conductores.'}</span>
+                  {!pickupLoading && <button type="button" onClick={() => openSearch('pickup')}>Elegir origen</button>}
+                </>
+              ) : driverLookupStatus === 'loading' ? (
+                <span>Buscando conductores cercanos…</span>
+              ) : driverLookupStatus === 'error' ? (
+                <>
+                  <span>No se pudo comprobar la disponibilidad de conductores.</span>
+                  <button type="button" onClick={retryDriverLookup}>Reintentar</button>
+                </>
+              ) : !vehicleAvailability(driverLookupStatus, nearbyEta.auto).available && !vehicleAvailability(driverLookupStatus, nearbyEta.moto).available ? (
+                <>
+                  <span>No hay conductores disponibles para remis por ahora.</span>
+                  <button type="button" onClick={retryDriverLookup}>Reintentar</button>
+                </>
+              ) : !stops.some(stop => Number.isFinite(parseFloat(stop.lat)) && Number.isFinite(parseFloat(stop.lng))) ? (
+                <>
+                  <span>Elegí un destino para ver los servicios disponibles.</span>
+                  <button type="button" onClick={() => openSearch('stop_0')}>Elegir destino</button>
+                </>
+              ) : null}
+            </div>
+          )}
+
           {/* Step indicator: Remis uses the continuous Bolt-style layout */}
           {showServicePicker && step > 1 && orderType !== 'viaje' && <div className="enviar-step-indicator">
             {[1, 2, 3].map((s) => (
@@ -1146,17 +1239,20 @@ export default function EnviarPaquetePage() {
                 )}
                 <div className="enviar-address-section">
                   <div className="enviar-route-summary">
+                    {orderType === 'viaje' && !showServicePicker && (
+                      <div className="enviar-trip-route-heading">Tu recorrido · Tocá para editar</div>
+                    )}
                     <div className="enviar-route-line" aria-hidden />
                     <div className="enviar-route-row">
                       <span className="enviar-route-pin origin" />
-                      <button type="button" className="enviar-route-summary-text" onClick={() => { if (!pickupLoading) openSearch('pickup'); }}>
+                      <button type="button" className="enviar-route-summary-text" aria-label={orderType === 'viaje' ? `Origen: ${form.pickupAddress || 'elegir origen'}` : undefined} onClick={() => { if (!pickupLoading) openSearch('pickup'); }}>
                         {pickupLoading ? 'Detectando ubicación…' : form.pickupAddress || 'Tu ubicación'}
                       </button>
                     </div>
                     {stops.map((stop, idx) => (
                       <div className="enviar-route-row" key={stop.id}>
                         <span className="enviar-route-pin dest">{stops.length > 1 ? idx + 1 : ''}</span>
-                        <button type="button" className={`enviar-route-summary-text${stop.address ? '' : ' placeholder'}`} onClick={() => openSearch(`stop_${idx}`)}>
+                        <button type="button" className={`enviar-route-summary-text${stop.address ? '' : ' placeholder'}`} aria-label={orderType === 'viaje' ? `Destino${stops.length > 1 ? ` ${idx + 1}` : ''}: ${stop.address || 'elegir destino'}` : undefined} onClick={() => openSearch(`stop_${idx}`)}>
                           {stop.address || (stops.length > 1 ? `Elegir destino ${idx + 1}` : 'Elegir destino')}
                         </button>
                       </div>
@@ -1751,12 +1847,22 @@ export default function EnviarPaquetePage() {
 
                 {/* CTA */}
                 {submitError && (
-                  <div style={{ padding: '10px 14px', borderRadius: 10, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: 'var(--client-danger)', fontSize: '0.84rem', fontWeight: 500, marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div ref={submitErrorRef} role={orderType === 'viaje' ? 'alert' : undefined} style={{ padding: '10px 14px', borderRadius: 10, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', color: 'var(--client-danger)', fontSize: '0.84rem', fontWeight: 500, marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Icon name="exclamation" size={12} color="var(--client-danger)" />
                     {submitError}
                   </div>
                 )}
                 <div ref={actionBarRef} className="enviar-step-actions">
+                  {tripIssue && (
+                    <div id="trip-request-guidance" className="enviar-trip-guidance" role="status">
+                      <span>{tripIssue.message}</span>
+                      {tripIssueAction && (
+                        <button type="button" onClick={resolveTripIssue} disabled={tripIssue.kind === 'pickup' && pickupLoading}>
+                          {tripIssueAction}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {!showServicePicker && (
                     <div className="enviar-bolt-inline-actions">
                       <button type="button" className="enviar-bolt-option-btn" onClick={() => setOfferSheetOpen(true)}>
@@ -1774,7 +1880,8 @@ export default function EnviarPaquetePage() {
                     type="submit"
                     form="enviar-form"
                     className="enviar-submit-final"
-                    disabled={sending || offerPrice <= 0 || !selectedAvailability.available}
+                    disabled={sending || offerPrice <= 0 || !selectedAvailability.available || Boolean(tripIssue)}
+                    aria-describedby={tripIssue ? 'trip-request-guidance' : undefined}
                     style={{ flex: 1 }}
                   >
                     {sending ? (
@@ -1804,16 +1911,17 @@ export default function EnviarPaquetePage() {
 
             {!showServicePicker && offerSheetOpen && (
               <div className="enviar-sheet-backdrop" role="presentation" onMouseDown={() => setOfferSheetOpen(false)}>
-                <div className="enviar-sheet" role="dialog" aria-modal="true" aria-label="Tu oferta al Tasker" onMouseDown={e => e.stopPropagation()}>
+                <div className="enviar-sheet" role="dialog" aria-modal="true" aria-label={orderType === 'viaje' ? 'Tu oferta al conductor' : 'Tu oferta al Tasker'} onMouseDown={e => e.stopPropagation()}>
                   <div className="enviar-sheet-grip" />
-                  <div className="enviar-sheet-title">Tu oferta al Tasker</div>
+                  <div className="enviar-sheet-title">{orderType === 'viaje' ? 'Tu oferta al conductor' : 'Tu oferta al Tasker'}</div>
+                  {orderType === 'viaje' && <p className="enviar-trip-offer-help">Tu oferta es una propuesta: el conductor puede aceptarla o proponer otro monto.</p>}
                   <div className="enviar-price-control">
-                    <button type="button" className="enviar-price-btn minus" onClick={() => setOfferPrice(p => Math.max(0, p - 5000))}>−</button>
+                    <button type="button" className="enviar-price-btn minus" aria-label="Restar 5.000 guaraníes" onClick={() => setOfferPrice(p => Math.max(0, p - 5000))}>−</button>
                     <div className="enviar-price-display">
-                      <input className="enviar-price-input" inputMode="numeric" value={offerPrice > 0 ? offerPrice.toLocaleString('es-PY') : '0'} onChange={e => setOfferPrice(Math.max(0, parseInt(e.target.value.replace(/\D/g, '')) || 0))} />
+                      <input className="enviar-price-input" aria-label="Monto de la oferta en guaraníes" inputMode="numeric" value={offerPrice > 0 ? offerPrice.toLocaleString('es-PY') : '0'} onChange={e => setOfferPrice(Math.max(0, parseInt(e.target.value.replace(/\D/g, '')) || 0))} />
                       <span className="enviar-price-currency">Gs</span>
                     </div>
-                    <button type="button" className="enviar-price-btn plus" onClick={() => setOfferPrice(p => p + 5000)}>+</button>
+                    <button type="button" className="enviar-price-btn plus" aria-label="Sumar 5.000 guaraníes" onClick={() => setOfferPrice(p => p + 5000)}>+</button>
                   </div>
                   <button type="button" className="enviar-sheet-confirm" onClick={() => setOfferSheetOpen(false)}>Confirmar oferta</button>
                 </div>

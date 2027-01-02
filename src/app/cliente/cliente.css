@@ -896,6 +896,7 @@
 .enviar-page-bolt .enviar-service-heading,
 .enviar-page-bolt .enviar-order-toggle,
 .enviar-page-bolt .enviar-selected-service-row { order: 2 !important; }
+.enviar-page-bolt .enviar-availability-notice { order: 3 !important; }
 .enviar-page-bolt .enviar-address-heading,
 .enviar-page-bolt .enviar-service-heading { display: none; }
 .enviar-page-bolt .enviar-bolt-map-shell { height: clamp(320px, 50vh, 440px) !important; margin-bottom: -130px !important; }
@@ -1025,6 +1026,49 @@
 .enviar-bolt-option-btn { min-width: 0; min-height: 48px; border: 1px solid var(--client-border); border-radius: 12px; background: var(--client-surface); color: var(--client-text); display: flex; flex-direction: column; justify-content: center; align-items: flex-start; padding: 6px 10px; cursor: pointer; }
 .enviar-bolt-option-btn span { font-size: 0.68rem; color: var(--client-text-secondary); }
 .enviar-bolt-option-btn strong { font-size: 0.82rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.enviar-availability-notice,
+.enviar-trip-guidance {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--client-text);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+.enviar-availability-notice {
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--client-border);
+  border-radius: 12px;
+  background: var(--client-surface);
+}
+.enviar-availability-notice:empty { display: none; }
+.enviar-trip-guidance { width: 100%; }
+.enviar-availability-notice button,
+.enviar-trip-guidance button {
+  flex-shrink: 0;
+  padding: 6px 0 6px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--panel-accent);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.enviar-availability-notice button:focus-visible,
+.enviar-trip-guidance button:focus-visible {
+  outline: 2px solid var(--panel-accent);
+  outline-offset: 2px;
+}
+.enviar-trip-guidance button:disabled { opacity: 0.6; cursor: default; }
+.enviar-trip-offer-help {
+  margin: 0 0 14px;
+  color: var(--client-text-secondary);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  text-align: center;
+}
 .enviar-page-bolt .enviar-step-actions:has(.enviar-submit-final) {
   position: fixed;
   flex-wrap: wrap;
@@ -4015,6 +4059,16 @@
   position: relative;
   padding: 10px 16px 12px;
   cursor: pointer;
+}
+.enviar-trip-route-heading {
+  margin-bottom: 4px;
+  color: var(--client-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 18px;
+}
+.enviar-page-remis .enviar-route-summary:has(.enviar-trip-route-heading) .enviar-route-line {
+  top: 50px;
 }
 .enviar-route-card {
   position: relative;
