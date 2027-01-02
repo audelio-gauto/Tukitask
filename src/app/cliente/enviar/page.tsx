@@ -529,18 +529,16 @@ export default function EnviarPaquetePage() {
     });
   };
 
-  // Editable offer price — initialized from suggestedPrice
   const [offerPrice, setOfferPrice] = useState(0);
-  const offerInitialized = useRef(false);
+  const offerEditedByClient = useRef(false);
+  const updateOfferPrice = (value: number | ((previous: number) => number)) => {
+    offerEditedByClient.current = true;
+    setPromoResult(null);
+    setPromoError(null);
+    setOfferPrice(value);
+  };
   useEffect(() => {
-    if (suggestedPrice > 0 && !offerInitialized.current) {
-      setOfferPrice(suggestedPrice);
-      offerInitialized.current = true;
-    }
-  }, [suggestedPrice]);
-  // Keep synced when vehicle/route changes AFTER first init
-  useEffect(() => {
-    if (offerInitialized.current && suggestedPrice > 0) {
+    if (suggestedPrice > 0 && !offerEditedByClient.current) {
       setOfferPrice(suggestedPrice);
     }
   }, [suggestedPrice]);
@@ -589,11 +587,9 @@ export default function EnviarPaquetePage() {
     return () => clearTimeout(timer);
   }, [form.vehicleType, distanceKm, routeDistanceMeters]);
 
-  // Override offerPrice with dynamic suggested when surge data arrives
   useEffect(() => {
-    if (surgeData && surgeData.suggested > 0) {
+    if (surgeData && surgeData.suggested > 0 && !offerEditedByClient.current) {
       setOfferPrice(surgeData.suggested);
-      offerInitialized.current = true;
     }
   }, [surgeData]);
 
@@ -660,7 +656,7 @@ export default function EnviarPaquetePage() {
       if (!res.ok) { setPromoError(data.error || 'Código inválido'); return; }
       setPromoResult({ discount_amount: data.discount_amount, description: data.description, code_id: data.code_id });
     } catch { setPromoError('Error al validar código'); }
-    setPromoLoading(false);
+    finally { setPromoLoading(false); }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -891,7 +887,7 @@ export default function EnviarPaquetePage() {
         </p>
         <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
           <Link href="/cliente/mis-envios" className="client-btn client-btn-primary">Ver Mis Envíos</Link>
-          <button className="client-btn" style={{ background: '#f1f5f9', color: '#374151' }} onClick={() => { setSuccess(false); setStep(1); setForm(f => ({ pickupAddress: '', pickupLat: '', pickupLng: '', vehicleType: 'moto', senderContact: f.senderContact, senderPhone: f.senderPhone, instructions: '', paymentMethod: 'efectivo', offer: '' })); setStops([emptyStop()]); }}>
+          <button className="client-btn" style={{ background: '#f1f5f9', color: '#374151' }} onClick={() => { offerEditedByClient.current = false; setOfferPrice(suggestedPrice); setSuccess(false); setStep(1); setForm(f => ({ pickupAddress: '', pickupLat: '', pickupLng: '', vehicleType: 'moto', senderContact: f.senderContact, senderPhone: f.senderPhone, instructions: '', paymentMethod: 'efectivo', offer: '' })); setStops([emptyStop()]); }}>
             {svcLabel.newLabel}
           </button>
         </div>
@@ -1501,7 +1497,7 @@ export default function EnviarPaquetePage() {
                       <button
                         type="button"
                         className="enviar-price-reset"
-                        onClick={() => setOfferPrice(surgeData?.suggested ?? suggestedPrice)}
+                        onClick={() => updateOfferPrice(surgeData?.suggested ?? suggestedPrice)}
                       >
                         Sugerido: {(surgeData?.suggested ?? suggestedPrice).toLocaleString('es-PY')} Gs
                       </button>
@@ -1516,7 +1512,7 @@ export default function EnviarPaquetePage() {
                     <button
                       type="button"
                       className="enviar-price-btn minus"
-                      onClick={() => setOfferPrice(prev => Math.max(0, prev - 5000))}
+                      onClick={() => updateOfferPrice(prev => Math.max(0, prev - 5000))}
                       disabled={offerPrice <= 0}
                       aria-label="Restar 5.000"
                     >
@@ -1530,7 +1526,7 @@ export default function EnviarPaquetePage() {
                         value={offerPrice > 0 ? offerPrice.toLocaleString('es-PY') : '0'}
                         onChange={(e) => {
                           const raw = e.target.value.replace(/\D/g, '');
-                          setOfferPrice(Math.max(0, parseInt(raw) || 0));
+                          updateOfferPrice(Math.max(0, parseInt(raw) || 0));
                         }}
                       />
                       <span className="enviar-price-currency">Gs</span>
@@ -1538,7 +1534,7 @@ export default function EnviarPaquetePage() {
                     <button
                       type="button"
                       className="enviar-price-btn plus"
-                      onClick={() => setOfferPrice(prev => prev + 5000)}
+                      onClick={() => updateOfferPrice(prev => prev + 5000)}
                       aria-label="Sumar 5.000"
                     >
                       <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
@@ -1943,12 +1939,12 @@ export default function EnviarPaquetePage() {
                   <div className="enviar-sheet-title">Tu oferta al conductor</div>
                   <p className="enviar-trip-offer-help">Tu oferta es una propuesta: el conductor puede aceptarla o proponer otro monto.</p>
                   <div className="enviar-price-control">
-                    <button type="button" className="enviar-price-btn minus" aria-label="Restar 5.000 guaraníes" onClick={() => setOfferPrice(p => Math.max(0, p - 5000))}>−</button>
+                    <button type="button" className="enviar-price-btn minus" aria-label="Restar 5.000 guaraníes" onClick={() => updateOfferPrice(p => Math.max(0, p - 5000))}>−</button>
                     <div className="enviar-price-display">
-                      <input className="enviar-price-input" aria-label="Monto de la oferta en guaraníes" inputMode="numeric" value={offerPrice > 0 ? offerPrice.toLocaleString('es-PY') : '0'} onChange={e => setOfferPrice(Math.max(0, parseInt(e.target.value.replace(/\D/g, '')) || 0))} />
+                      <input className="enviar-price-input" aria-label="Monto de la oferta en guaraníes" inputMode="numeric" value={offerPrice > 0 ? offerPrice.toLocaleString('es-PY') : '0'} onChange={e => updateOfferPrice(Math.max(0, parseInt(e.target.value.replace(/\D/g, '')) || 0))} />
                       <span className="enviar-price-currency">Gs</span>
                     </div>
-                    <button type="button" className="enviar-price-btn plus" aria-label="Sumar 5.000 guaraníes" onClick={() => setOfferPrice(p => p + 5000)}>+</button>
+                    <button type="button" className="enviar-price-btn plus" aria-label="Sumar 5.000 guaraníes" onClick={() => updateOfferPrice(p => p + 5000)}>+</button>
                   </div>
                   <button type="button" className="enviar-sheet-confirm" onClick={() => setOfferSheetOpen(false)}>Confirmar oferta</button>
                 </div>

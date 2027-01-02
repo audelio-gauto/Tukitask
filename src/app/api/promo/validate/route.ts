@@ -1,6 +1,6 @@
 /**
  * POST /api/promo/validate
- * Body: { code: string; order_amount: number; order_type?: 'envio' | 'tecnico' }
+ * Body: { code: string; order_amount: number; order_type?: 'envio' | 'viaje' | 'mandadito' | 'flete' | 'tecnico' }
  * Returns: { discount_pct, discount_fixed, description, discount_amount }
  * Uses service-role to read promo_codes without RLS restrictions.
  */
@@ -37,7 +37,12 @@ export async function POST(req: Request) {
   if (promo.max_uses !== null && promo.used_count >= promo.max_uses) {
     return NextResponse.json({ error: 'Código agotado' }, { status: 400 });
   }
-  if (promo.applicable_to !== 'all' && promo.applicable_to !== order_type) {
+  const applicableToOrder =
+    promo.applicable_to === 'all' ||
+    promo.applicable_to === order_type ||
+    (promo.applicable_to === 'envio' &&
+      ['envio', 'mandadito', 'flete', 'viaje'].includes(order_type));
+  if (!applicableToOrder) {
     return NextResponse.json({ error: `Código solo válido para ${promo.applicable_to}` }, { status: 400 });
   }
   if (order_amount < (promo.min_order_gs ?? 0)) {

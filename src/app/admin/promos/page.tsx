@@ -180,6 +180,7 @@ export default function AdminPromosPage() {
               >
                 <option value="all">Todos</option>
                 <option value="envio">Solo envíos</option>
+                <option value="viaje">Solo remis</option>
                 <option value="tecnico">Solo técnicos</option>
               </select>
             </div>

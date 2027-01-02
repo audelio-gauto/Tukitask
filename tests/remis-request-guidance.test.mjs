@@ -105,6 +105,58 @@ test('availability notice considers freight vehicles as well as cars and motorcy
   assert.equal(noAvailableService({}), true);
 });
 
+test('a manually edited offer survives later base and dynamic price updates', async () => {
+  const page = await read('src/app/cliente/enviar/page.tsx');
+  const updateSource = page.match(/const updateOfferPrice = \(value: number \| \(\(previous: number\) => number\)\) => \{[\s\S]*?\n  \};/);
+  const baseEffect = page.match(/useEffect\(\(\) => \{(\s*if \(suggestedPrice > 0 && !offerEditedByClient\.current\)[\s\S]*?)\}, \[suggestedPrice\]\)/);
+  const surgeEffect = page.match(/useEffect\(\(\) => \{(\s*if \(surgeData && surgeData\.suggested > 0 && !offerEditedByClient\.current\)[\s\S]*?)\}, \[surgeData\]\)/);
+  assert.ok(updateSource && baseEffect && surgeEffect);
+  const offerEditedByClient = { current: false };
+  let offer = 0;
+  const setOfferPrice = value => { offer = typeof value === 'function' ? value(offer) : value; };
+  const setPromoResult = () => {};
+  const setPromoError = () => {};
+  const updateCode = ts.transpileModule(`${updateSource[0]}\nupdateOfferPrice;`, {}).outputText;
+  const updateOfferPrice = runInNewContext(updateCode, { offerEditedByClient, setOfferPrice, setPromoResult, setPromoError });
+  const base = suggestedPrice => runInNewContext(`(() => {${baseEffect[1]}})()`, { suggestedPrice, offerEditedByClient, setOfferPrice });
+  const surge = suggested => runInNewContext(`(() => {${surgeEffect[1]}})()`, { surgeData: { suggested }, offerEditedByClient, setOfferPrice });
+
+  base(10000);
+  assert.equal(offer, 10000);
+  surge(12000);
+  assert.equal(offer, 12000);
+  updateOfferPrice(18000);
+  base(15000);
+  surge(21000);
+  assert.equal(offer, 18000);
+  updateOfferPrice(previous => previous + 5000);
+  surge(24000);
+  assert.equal(offer, 23000);
+  updateOfferPrice(0);
+  base(30000);
+  assert.equal(offer, 0);
+  assert.match(page, /offerEditedByClient\.current = false; setOfferPrice\(suggestedPrice\); setSuccess\(false\)/);
+  assert.equal((page.match(/onClick=\{\(\) => updateOfferPrice/g) ?? []).length, 5);
+  assert.match(page, /onChange=\{e => updateOfferPrice\(/);
+});
+
+test('remis promo uses the ride amount and remains compatible with envio promos', async () => {
+  const page = await read('src/app/cliente/enviar/page.tsx');
+  assert.match(page, /body: JSON\.stringify\(\{ code: promoCode\.trim\(\), order_amount: offerPrice \|\| suggestedPrice, order_type: orderType \}\)/);
+  assert.match(page, /setPromoResult\(null\);[\s\S]*setPromoError\(null\);[\s\S]*setOfferPrice\(value\)/);
+  assert.match(page, /finally \{ setPromoLoading\(false\); \}/);
+
+  const validateRoute = await read('src/app/api/promo/validate/route.ts');
+  assert.match(validateRoute, /promo\.applicable_to === 'envio'/);
+  assert.match(validateRoute, /\['envio', 'mandadito', 'flete', 'viaje'\]\.includes\(order_type\)/);
+
+  const adminPage = await read('src/app/admin/promos/page.tsx');
+  assert.match(adminPage, /<option value="viaje">Solo remis<\/option>/);
+
+  const servicePage = await read('src/app/cliente/servicio/page.tsx');
+  assert.match(servicePage, /order_amount: category \? servicePrices\[category\] \?\? 0 : 0/);
+});
+
 test('retry queues behind an active lookup and ignores results after cleanup', async () => {
   const page = await read('src/app/cliente/enviar/page.tsx');
   const effect = page.match(/useEffect\(\(\) => \{(\s*const lat = parseFloat\(form\.pickupLat\);[\s\S]*?)\}, \[form\.pickupLat, form\.pickupLng, pickupKey\]\)/);

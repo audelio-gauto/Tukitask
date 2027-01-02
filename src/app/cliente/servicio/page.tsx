@@ -189,13 +189,17 @@ export default function SolicitarServicioPage() {
       const res = await authFetch('/api/promo/validate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: promoCode.trim(), order_amount: 0, order_type: 'tecnico' }),
+        body: JSON.stringify({
+          code: promoCode.trim(),
+          order_amount: category ? servicePrices[category] ?? 0 : 0,
+          order_type: 'tecnico',
+        }),
       });
       const data = await res.json();
       if (!res.ok) { setPromoError(data.error || 'Código inválido'); return; }
       setPromoResult({ discount_amount: data.discount_amount, description: data.description, code_id: data.code_id });
     } catch { setPromoError('Error al validar código'); }
-    setPromoLoading(false);
+    finally { setPromoLoading(false); }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {

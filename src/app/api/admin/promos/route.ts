@@ -37,6 +37,11 @@ export async function POST(req: Request) {
 
   const { code, description, discount_pct, discount_fixed, min_order_gs, max_uses, applicable_to, expires_at } = body;
   if (!code) return NextResponse.json({ error: 'code required' }, { status: 400 });
+  const allowedApplicableTo = new Set(['all', 'envio', 'viaje', 'tecnico']);
+  const normalizedApplicableTo = String(applicable_to ?? 'all');
+  if (!allowedApplicableTo.has(normalizedApplicableTo)) {
+    return NextResponse.json({ error: 'Valor de aplicabilidad inválido' }, { status: 400 });
+  }
 
   const { data, error } = await sbAdmin().from('promo_codes').insert({
     code: String(code).toUpperCase(),
@@ -45,7 +50,7 @@ export async function POST(req: Request) {
     discount_fixed: Number(discount_fixed ?? 0),
     min_order_gs: Number(min_order_gs ?? 0),
     max_uses: max_uses != null ? Number(max_uses) : null,
-    applicable_to: String(applicable_to ?? 'all'),
+    applicable_to: normalizedApplicableTo,
     expires_at: expires_at ?? null,
   }).select().single();
 
