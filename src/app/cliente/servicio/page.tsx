@@ -139,17 +139,11 @@ export default function SolicitarServicioPage() {
 
   // Step wizard state
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const categoryDialogRef = useRef<HTMLDialogElement | null>(null);
-
-  useEffect(() => {
-    if (step === 2 && categoryDialogRef.current && !categoryDialogRef.current.open) {
-      categoryDialogRef.current.showModal();
-    }
-  }, [step]);
 
   // Scroll form to top whenever step changes
   const formBodyRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
+    window.scrollTo(0, 0);
     if (formBodyRef.current) {
       formBodyRef.current.scrollTop = 0;
     }
@@ -383,6 +377,12 @@ export default function SolicitarServicioPage() {
           </div>
 
           <form id="servicio-form" onSubmit={handleSubmit}>
+            {step > 1 && (
+              <button type="button" className="enviar-back-btn servicio-inline-back" onClick={() => setStep(step === 2 ? 1 : 2)}>
+                <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+                <span>Atrás</span>
+              </button>
+            )}
 
             {/* ── STEP 1: UBICACIÓN ── */}
             {step === 1 && (
@@ -452,28 +452,12 @@ export default function SolicitarServicioPage() {
                   )}
                 </div>
 
-                <div style={{ marginTop: '16px' }}>
-                  <button
-                    type="button"
-                    className="enviar-next-btn"
-                    disabled={!locationLat || serviceMode === null || (serviceMode === 'agendar' && !scheduledAt)}
-                    onClick={() => setStep(2)}
-                  >
-                    Continuar
-                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
-                  </button>
-                </div>
               </>
             )}
 
             {/* ── STEP 2: TIPO DE SERVICIO ── */}
             {step === 2 && (
-              <dialog
-                ref={categoryDialogRef}
-                className="servicio-category-dialog"
-                aria-labelledby="servicio-category-title"
-                onCancel={e => { e.preventDefault(); setStep(1); }}
-              >
+              <section className="servicio-category-content" aria-labelledby="servicio-category-title">
                 <div className="servicio-category-header">
                   <span className="servicio-category-step">Paso 2 de 3</span>
                   <h2 id="servicio-category-title">¿Qué servicio necesitás?</h2>
@@ -515,9 +499,8 @@ export default function SolicitarServicioPage() {
 
                 <div className="servicio-category-list-heading">
                   <span className="servicio-category-label" id="servicio-category-list-label">Categoría de servicio</span>
-                  <span>Deslizá para ver más</span>
                 </div>
-                <div className="servicio-category-scroll" role="group" aria-labelledby="servicio-category-list-label" tabIndex={0}>
+                <div role="group" aria-labelledby="servicio-category-list-label">
                   {categoriesStatus === 'loading' && <p className="servicio-category-message" role="status">Cargando categorías...</p>}
                   {categoriesStatus === 'error' && <p className="servicio-category-message" role="alert">No se pudieron cargar las categorías. Volvé a intentarlo más tarde.</p>}
                   {categoriesStatus === 'ready' && getCategoriesForGender(genderPreference).length === 0 && (
@@ -548,24 +531,7 @@ export default function SolicitarServicioPage() {
                   ))}
                   </div>
                 </div>
-
-                <div className="enviar-step-actions servicio-category-actions">
-                  <button type="button" className="enviar-back-btn" onClick={() => setStep(1)}>
-                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
-                    <span>Atrás</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="enviar-next-btn"
-                    disabled={!category}
-                    onClick={() => setStep(3)}
-                    style={{ flex: 1 }}
-                  >
-                    Continuar
-                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
-                  </button>
-                </div>
-              </dialog>
+              </section>
             )}
 
             {/* ── STEP 3: DETALLES + PRECIO + SUBMIT ── */}
@@ -775,34 +741,39 @@ export default function SolicitarServicioPage() {
                   </div>
                 )}
 
-                <div className="enviar-step-actions">
-                  <button type="button" className="enviar-back-btn" onClick={() => setStep(2)}>
-                    <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
-                  </button>
-                  <button
-                    type="submit"
-                    form="servicio-form"
-                    className="enviar-submit-final"
-                    disabled={sending || photosUploading || !category || (!details.trim() && !audioBlob)}
-                    style={{ flex: 1 }}
-                  >
-                    {sending ? (
-                      <span className="enviar-cta-loading">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" className="animate-spin">
-                          <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeDasharray="31.4 31.4" strokeLinecap="round" />
-                        </svg>
-                        Enviando...
-                      </span>
-                    ) : (
-                      <>Solicitar servicio</>
-                    )}
-                  </button>
-                </div>
-
-                <div style={{ height: '1rem' }} />
               </>
             )}
 
+            <div className="enviar-step-actions servicio-action-bar">
+              {step < 3 ? (
+                <button
+                  type="button"
+                  className="enviar-next-btn"
+                  disabled={step === 1 ? !locationLat || serviceMode === null || (serviceMode === 'agendar' && !scheduledAt) : !category}
+                  onClick={() => setStep(step === 1 ? 2 : 3)}
+                >
+                  Continuar
+                  <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="enviar-submit-final"
+                  disabled={sending || photosUploading || !category || (!details.trim() && !audioBlob)}
+                >
+                  {sending ? (
+                    <span className="enviar-cta-loading">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" className="animate-spin">
+                        <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeDasharray="31.4 31.4" strokeLinecap="round" />
+                      </svg>
+                      Enviando...
+                    </span>
+                  ) : (
+                    <>Solicitar servicio</>
+                  )}
+                </button>
+              )}
+            </div>
           </form>
         </div>
       </div>

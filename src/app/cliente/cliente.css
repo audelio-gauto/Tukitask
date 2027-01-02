@@ -3518,31 +3518,9 @@
   margin-bottom: 0.6rem;
 }
 
-/* Service category dialog */
-.servicio-category-dialog {
-  box-sizing: border-box;
-  width: min(100% - 24px, 560px);
-  max-width: none;
-  height: min(680px, calc(100vh - 24px));
-  height: min(680px, calc(100dvh - 24px));
-  max-height: none;
-  padding: 0;
-  border: 1px solid var(--client-border);
-  border-radius: 22px;
-  background: var(--client-surface);
-  color: var(--client-text);
-  box-shadow: 0 20px 60px rgba(0,0,0,0.35);
-  overflow: hidden;
-}
-.servicio-category-dialog[open] {
-  display: flex;
-  flex-direction: column;
-}
-.servicio-category-dialog::backdrop {
-  background: rgba(0,0,0,0.6);
-}
+/* Service category selection */
 .servicio-category-header {
-  padding: 20px 20px 12px;
+  padding: 0 0 16px;
 }
 .servicio-category-step {
   font-size: 0.72rem;
@@ -3561,18 +3539,18 @@
   font-size: 0.85rem;
 }
 .servicio-category-preference {
-  padding: 0 20px;
+  padding: 0;
 }
 .servicio-category-label {
   color: var(--client-text);
   font-size: 0.8rem;
   font-weight: 750;
 }
-.servicio-category-dialog .servicio-gender-grid {
+.servicio-category-content .servicio-gender-grid {
   margin: 8px 0 14px;
   gap: 8px;
 }
-.servicio-category-dialog .servicio-gender-card {
+.servicio-category-content .servicio-gender-card {
   min-width: 0;
   min-height: 64px;
   padding: 8px 4px;
@@ -3580,16 +3558,16 @@
   background: var(--client-surface);
   color: var(--client-text);
 }
-.servicio-category-dialog .servicio-gender-card.selected,
-.servicio-category-dialog .enviar-vehicle-card.selected {
+.servicio-category-content .servicio-gender-card.selected,
+.servicio-category-content .enviar-vehicle-card.selected {
   border-color: #F5C518;
   background: var(--client-action-active);
   box-shadow: 0 0 0 2px rgba(245,197,24,0.22);
 }
-.servicio-category-dialog .servicio-gender-emoji {
+.servicio-category-content .servicio-gender-emoji {
   font-size: 1.3rem;
 }
-.servicio-category-dialog .servicio-gender-name {
+.servicio-category-content .servicio-gender-name {
   color: var(--client-text);
   line-height: 1.2;
 }
@@ -3599,50 +3577,39 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 4px 8px;
-  padding: 0 20px 8px;
+  padding: 0 0 8px;
 }
-.servicio-category-list-heading > span:last-child {
-  color: var(--client-text-secondary);
-  font-size: 0.72rem;
-}
-.servicio-category-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 3px 20px 12px;
-}
-.servicio-category-dialog .servicio-category-grid {
+.servicio-category-content .servicio-category-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin: 0;
 }
-.servicio-category-dialog .enviar-vehicle-card {
+.servicio-category-content .enviar-vehicle-card {
   min-width: 0;
   min-height: 76px;
   gap: 10px;
   padding: 12px 10px;
   border-radius: 14px;
 }
-.servicio-category-dialog .enviar-vehicle-icon {
+.servicio-category-content .enviar-vehicle-icon {
   width: 40px;
   height: 40px;
   font-size: 1.35rem;
 }
-.servicio-category-dialog .enviar-vehicle-info {
+.servicio-category-content .enviar-vehicle-info {
   padding-right: 10px;
 }
-.servicio-category-dialog .enviar-vehicle-name {
+.servicio-category-content .enviar-vehicle-name {
   font-size: 0.82rem;
   line-height: 1.2;
   overflow-wrap: anywhere;
 }
-.servicio-category-dialog .enviar-vehicle-sub {
+.servicio-category-content .enviar-vehicle-sub {
   font-size: 0.7rem;
   line-height: 1.2;
 }
-.servicio-category-dialog .enviar-vehicle-check {
+.servicio-category-content .enviar-vehicle-check {
   top: 4px;
   right: 4px;
   width: 20px;
@@ -3654,43 +3621,49 @@
   font-size: 0.85rem;
   margin: 8px 0 14px;
 }
-.servicio-category-dialog .servicio-category-actions {
-  flex-shrink: 0;
-  margin: 0;
-  padding: 12px 20px calc(12px + env(safe-area-inset-bottom, 0px));
-  border-top: 1px solid var(--client-border);
-  background: var(--client-surface);
+.servicio-page .enviar-page-body {
+  padding-bottom: calc(120px + env(safe-area-inset-bottom, 0px));
 }
-.servicio-category-dialog .enviar-back-btn {
+.servicio-page .servicio-action-bar {
+  position: fixed;
+  z-index: 110;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 680px;
+  margin: 0;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  border: 1px solid var(--client-border);
+  border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  background: var(--client-surface);
+  box-shadow: 0 -6px 24px rgba(0,0,0,0.12);
+}
+.servicio-page .servicio-inline-back {
   width: auto;
-  height: 52px;
+  height: 44px;
   gap: 5px;
   padding: 0 14px;
+  margin-bottom: 16px;
   border-color: var(--client-border);
   background: var(--client-surface);
   color: var(--client-text);
   font-weight: 700;
 }
-.servicio-category-dialog .enviar-next-btn {
+.servicio-page .servicio-action-bar .enviar-next-btn,
+.servicio-page .servicio-action-bar .enviar-submit-final {
+  flex: 1;
   min-width: 0;
   min-height: 52px;
   margin: 0;
   padding: 12px;
 }
-.servicio-category-dialog .enviar-next-btn:disabled {
-  background: var(--client-action-active);
-  color: var(--client-text-secondary);
-}
-.servicio-category-dialog button:focus-visible,
-.servicio-category-scroll:focus-visible {
+.servicio-category-content button:focus-visible,
+.servicio-action-bar button:focus-visible {
   outline: 2px solid var(--panel-accent);
   outline-offset: -2px;
-}
-@media (max-height: 520px) {
-  .servicio-category-header { padding-top: 10px; padding-bottom: 6px; }
-  .servicio-category-dialog .servicio-gender-grid { margin-bottom: 8px; }
-  .servicio-category-dialog .servicio-gender-card { min-height: 48px; }
-  .servicio-category-dialog .servicio-gender-emoji { font-size: 1rem; }
 }
 
 /* ─── Servicio wizard – summary row ─── */

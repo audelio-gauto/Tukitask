@@ -44,17 +44,23 @@ test('client and worker panels use the same theme-aware navigation accent', asyn
   }
 });
 
-test('service category dialog keeps actions outside the two-column scrolling area', async () => {
+test('service steps use page content and a fixed action bar without obscuring it', async () => {
   const page = await read('src/app/cliente/servicio/page.tsx');
   const css = await read('src/app/cliente/cliente.css');
-  assert.match(page, /<dialog[\s\S]*?aria-labelledby="servicio-category-title"[\s\S]*?onCancel=\{e => \{ e\.preventDefault\(\); setStep\(1\); \}\}/);
-  assert.match(page, /servicio-category-scroll[\s\S]*?servicio-category-grid[\s\S]*?servicio-category-actions[\s\S]*?disabled=\{!category\}/);
-  assert.match(css, /\.servicio-category-scroll\s*\{[^}]*overflow-y:\s*auto/s);
-  assert.match(css, /\.servicio-category-dialog \.servicio-category-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
-  assert.match(css, /\.servicio-category-dialog \.servicio-category-actions\s*\{[^}]*flex-shrink:\s*0/s);
+  assert.match(page, /<section className="servicio-category-content"/);
+  assert.doesNotMatch(page, /<dialog|showModal\(/);
+  assert.match(page, /servicio-inline-back[\s\S]*?servicio-action-bar/);
+  const actionBar = page.slice(page.indexOf('<div className="enviar-step-actions servicio-action-bar">'), page.indexOf('</form>'));
+  assert.doesNotMatch(actionBar, /enviar-back-btn/);
+  assert.match(page, /servicio-action-bar[\s\S]*?step < 3[\s\S]*?Continuar[\s\S]*?type="submit"[\s\S]*?Solicitar servicio/);
+  assert.match(page, /disabled=\{step === 1 \? !locationLat[\s\S]*?: !category\}/);
+  assert.match(page, /disabled=\{sending \|\| photosUploading \|\| !category \|\| \(!details\.trim\(\) && !audioBlob\)\}/);
+  assert.match(css, /\.servicio-category-content \.servicio-category-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(css, /\.servicio-page \.servicio-action-bar\s*\{[^}]*position:\s*fixed;[^}]*bottom:\s*0/s);
+  assert.match(css, /\.servicio-page \.enviar-page-body\s*\{[^}]*padding-bottom:\s*calc\(120px \+ env\(safe-area-inset-bottom,\s*0px\)\)/s);
 });
 
-test('service category dialog exposes selection and category loading errors', async () => {
+test('service categories expose selection and loading errors', async () => {
   const page = await read('src/app/cliente/servicio/page.tsx');
   assert.match(page, /aria-pressed=\{genderPreference === pref\.key\}/);
   assert.match(page, /aria-pressed=\{category === cat\.key\}/);
